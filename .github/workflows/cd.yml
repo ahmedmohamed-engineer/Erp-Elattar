@@ -1,0 +1,128 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-smoke-test:
+    name: Build Production Image & Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: atara-erp:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start container for smoke test
+        run: |
+          docker run -d --rm \
+            --name atara-erp-smoke \
+            -p 3000:3000 \
+            -e NODE_ENV=production \
+            -e PORT=3000 \
+            -e API_PREFIX=api/v1 \
+            -e DATABASE_HOST=127.0.0.1 \
+            -e DATABASE_PORT=5432 \
+            -e DATABASE_USER=atara_user \
+            -e DATABASE_PASSWORD=atara_pass \
+            -e DATABASE_NAME=atara_erp \
+            -e DATABASE_SSL=false \
+            -e DEFAULT_CURRENCY=EGP \
+            -e DECIMAL_PRECISION=18 \
+            -e DECIMAL_SCALE=6 \
+            atara-erp:ci-${{ github.sha }}
+
+      - name: Wait for health endpoint
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/v1/health -o /tmp/health.json \
+              && grep -q '"status":"ok"' /tmp/health.json; then
+              cat /tmp/health.json
+              exit 0
+            fi
+            echo "Attempt ${attempt}/30: waiting for API..."
+            sleep 2
+          done
+          echo "Health check failed; container logs:"
+          docker logs atara-erp-smoke
+          exit 1
+
+      - name: Stop smoke-test container
+        if: always()
+        run: docker rm -f atara-erp-smoke || true
+
+  # ---------------------------------------------------------------------------
+  # Production deployment (enable once registry/VPS secrets are configured):
+  #
+  # Required GitHub repository secrets:
+  #   REGISTRY_USERNAME, REGISTRY_PASSWORD  (or switch to GHCR with GITHUB_TOKEN)
+  #   DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PORT (optional)
+  #   DEPLOY_PATH (e.g. /opt/atara-erp)
+  #
+  # deploy:
+  #   name: Deploy to Production
+  #   needs: build-and-smoke-test
+  #   if: github.ref == 'refs/heads/main'
+  #   runs-on: ubuntu-latest
+  #   environment: production
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@v4
+  #
+  #     - name: Log in to container registry
+  #       uses: docker/login-action@v3
+  #       with:
+  #         registry: registry.example.com
+  #         username: ${{ secrets.REGISTRY_USERNAME }}
+  #         password: ${{ secrets.REGISTRY_PASSWORD }}
+  #
+  #     - name: Build and push production image
+  #       uses: docker/build-push-action@v6
+  #       with:
+  #         context: .
+  #         file: ./Dockerfile
+  #         push: true
+  #         tags: |
+  #           registry.example.com/atara-erp:latest
+  #           registry.example.com/atara-erp:${{ github.sha }}
+  #
+  #     - name: Deploy over SSH
+  #       env:
+  #         DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+  #         DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+  #         DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+  #         DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+  #         DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+  #       run: |
+  #         set -euo pipefail
+  #         install -m 700 -d ~/.ssh
+  #         printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+  #         chmod 600 ~/.ssh/id_ed25519
+  #         ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+  #         ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+  #           "cd '$DEPLOY_PATH' && docker compose pull && docker compose up -d --remove-orphans"
+  # ---------------------------------------------------------------------------

@@ -1,0 +1,13 @@
+node_modules
+dist
+coverage
+.git
+.github
+.devcontainer
+.husky
+project
+test
+*.log
+.env
+.env.*
+!.env.example
