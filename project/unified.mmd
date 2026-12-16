@@ -1,0 +1,333 @@
+---
+config:
+  layout: elk
+---
+erDiagram
+  categories {
+    uuid id PK
+    uuid parent_id FK "categories.id"
+    string code UK
+    string name_ar
+    string name_en
+    boolean is_active
+  }
+  units_of_measure {
+    uuid id PK
+    string code UK
+    string name_ar
+    string name_en
+    enum dimension
+  }
+  items {
+    uuid id PK
+    uuid category_id FK "categories.id"
+    uuid base_uom_id FK "units_of_measure.id"
+    string sku UK
+    string name_ar
+    string name_en
+    enum item_type
+    decimal min_stock_alert
+    boolean is_active
+  }
+  item_uoms {
+    uuid id PK
+    uuid item_id FK "items.id"
+    uuid uom_id FK "units_of_measure.id"
+    decimal conversion_factor
+    string barcode UK
+    decimal retail_price
+    decimal wholesale_price
+    boolean is_base
+  }
+  warehouses {
+    uuid id PK
+    string code UK
+    string name_ar
+    boolean is_active
+  }
+  inventory_batches {
+    uuid id PK
+    uuid warehouse_id FK "warehouses.id"
+    uuid item_id FK "items.id"
+    string batch_number
+    decimal unit_cost "= effective_base_cost on purchase"
+    decimal initial_qty
+    decimal remaining_qty
+    date production_date
+    date expiry_date
+    enum status
+  }
+  stock_movements {
+    bigint id PK
+    uuid warehouse_id FK "warehouses.id"
+    uuid item_id FK "items.id"
+    uuid batch_id FK "inventory_batches.id"
+    enum movement_type
+    enum ref_type
+    uuid ref_id
+    decimal qty_change
+    decimal cost_snapshot
+    decimal balance_after
+    uuid created_by FK "users.id"
+    timestamp created_at
+  }
+  stock_transfers {
+    uuid id PK
+    string doc_no UK
+    uuid from_warehouse_id FK "warehouses.id"
+    uuid to_warehouse_id FK "warehouses.id"
+    enum status
+    uuid created_by FK "users.id"
+  }
+  stock_transfer_items {
+    uuid id PK
+    uuid transfer_id FK "stock_transfers.id"
+    uuid item_id FK "items.id"
+    uuid source_batch_id FK "inventory_batches.id"
+    uuid dest_batch_id FK "inventory_batches.id"
+    decimal base_qty
+  }
+  repack_orders {
+    uuid id PK
+    string doc_no UK
+    uuid warehouse_id FK "warehouses.id"
+    enum order_type
+    enum wastage_treatment
+    enum status
+    uuid created_by FK "users.id"
+    timestamp posted_at
+  }
+  repack_order_lines {
+    uuid id PK
+    uuid repack_order_id FK "repack_orders.id"
+    enum direction
+    uuid item_id FK "items.id"
+    uuid batch_id FK "inventory_batches.id"
+    uuid uom_id FK "units_of_measure.id"
+    decimal entered_qty
+    decimal base_qty
+    decimal allocated_cost
+  }
+  parties {
+    uuid id PK
+    string code UK
+    enum type
+    string name
+    string phone
+    decimal credit_limit
+    decimal current_balance
+    boolean is_active
+  }
+  purchase_invoices {
+    uuid id PK
+    string doc_no UK
+    uuid supplier_id FK "parties.id"
+    uuid warehouse_id FK "warehouses.id"
+    date invoice_date
+    enum status
+    decimal total_amount
+    decimal paid_amount
+    decimal landed_cost_extra "capitalized into inventory"
+    enum landed_cost_method
+    uuid created_by FK "users.id"
+  }
+  purchase_invoice_items {
+    uuid id PK
+    uuid purchase_invoice_id FK "purchase_invoices.id"
+    uuid item_id FK "items.id"
+    uuid item_uom_id FK "item_uoms.id"
+    uuid batch_id FK "inventory_batches.id"
+    decimal entered_qty
+    decimal base_qty
+    decimal unit_price
+    decimal allocated_landed_cost
+    decimal effective_base_cost
+  }
+  purchase_returns {
+    uuid id PK
+    string doc_no UK
+    uuid purchase_invoice_id FK "purchase_invoices.id"
+    date return_date
+    enum status
+    decimal total_amount
+    uuid created_by FK "users.id"
+  }
+  purchase_return_items {
+    uuid id PK
+    uuid purchase_return_id FK "purchase_returns.id"
+    uuid purchase_invoice_item_id FK "purchase_invoice_items.id"
+    uuid batch_id FK "inventory_batches.id"
+    decimal base_qty
+    decimal line_total
+  }
+  sales_invoices {
+    uuid id PK
+    string doc_no UK
+    uuid customer_id FK "parties.id"
+    uuid warehouse_id FK "warehouses.id"
+    enum sale_channel
+    date invoice_date
+    enum status
+    decimal total_amount
+    decimal paid_amount
+    decimal total_cogs
+    uuid created_by FK "users.id"
+  }
+  sales_invoice_items {
+    uuid id PK
+    uuid sales_invoice_id FK "sales_invoices.id"
+    uuid item_id FK "items.id"
+    uuid item_uom_id FK "item_uoms.id"
+    decimal entered_qty
+    decimal base_qty
+    decimal unit_sell_price
+    decimal line_total
+  }
+  sales_invoice_item_batches {
+    uuid id PK
+    uuid sales_invoice_item_id FK "sales_invoice_items.id"
+    uuid batch_id FK "inventory_batches.id"
+    decimal deducted_base_qty
+    decimal unit_cost_price
+    decimal line_cogs
+  }
+  sales_returns {
+    uuid id PK
+    string doc_no UK
+    uuid sales_invoice_id FK "sales_invoices.id"
+    date return_date
+    enum status
+    decimal total_amount
+    uuid created_by FK "users.id"
+  }
+  sales_return_items {
+    uuid id PK
+    uuid sales_return_id FK "sales_returns.id"
+    uuid sales_invoice_item_batch_id FK "sales_invoice_item_batches.id"
+    decimal base_qty
+    decimal line_total
+  }
+  financial_accounts {
+    uuid id PK
+    string code UK
+    string name_ar
+    enum type
+    string currency
+    decimal current_balance
+    boolean is_active
+  }
+  payments {
+    uuid id PK
+    string doc_no UK
+    enum direction
+    uuid party_id FK "parties.id"
+    uuid account_id FK "financial_accounts.id"
+    decimal amount
+    date payment_date
+    enum status
+    uuid created_by FK "users.id"
+  }
+  payment_allocations {
+    uuid id PK
+    uuid payment_id FK "payments.id"
+    enum invoice_type "SALES or PURCHASE"
+    uuid invoice_id "no DB FK - enforced by service + trigger"
+    decimal allocated_amount
+    timestamp created_at
+  }
+  expenses {
+    uuid id PK
+    string doc_no UK
+    uuid account_id FK "financial_accounts.id"
+    string category "operational only - never capitalized"
+    decimal amount
+    date expense_date
+    enum status
+    uuid created_by FK "users.id"
+  }
+  treasury_transactions {
+    bigint id PK
+    uuid account_id FK "financial_accounts.id"
+    enum txn_type
+    decimal amount_signed
+    decimal balance_after
+    enum ref_type
+    uuid ref_id
+    uuid created_by FK "users.id"
+    timestamp created_at
+  }
+  roles {
+    uuid id PK
+    string code UK
+    string name_ar
+    string_array permissions
+  }
+  users {
+    uuid id PK
+    uuid role_id FK "roles.id"
+    string username UK
+    string password_hash
+    string full_name
+    boolean is_active
+  }
+  audit_logs {
+    bigint id PK
+    uuid user_id FK "users.id"
+    string action
+    string entity_type
+    string entity_id
+    jsonb old_values
+    jsonb new_values
+    inet ip_address
+    timestamp created_at
+  }
+  categories |o--o{ categories : "parent_id"
+  categories ||--o{ items : "category_id"
+  units_of_measure ||--o{ items : "base_uom_id"
+  items ||--o{ item_uoms : "item_id"
+  units_of_measure ||--o{ item_uoms : "uom_id"
+  warehouses ||--o{ inventory_batches : "warehouse_id"
+  items ||--o{ inventory_batches : "item_id"
+  warehouses ||--o{ stock_movements : "warehouse_id"
+  items ||--o{ stock_movements : "item_id"
+  inventory_batches ||--o{ stock_movements : "batch_id"
+  warehouses ||--o{ stock_transfers : "from_warehouse_id"
+  warehouses ||--o{ stock_transfers : "to_warehouse_id"
+  stock_transfers ||--o{ stock_transfer_items : "transfer_id"
+  items ||--o{ stock_transfer_items : "item_id"
+  inventory_batches ||--o{ stock_transfer_items : "source_batch_id"
+  inventory_batches |o--o{ stock_transfer_items : "dest_batch_id"
+  warehouses ||--o{ repack_orders : "warehouse_id"
+  repack_orders ||--o{ repack_order_lines : "repack_order_id"
+  items ||--o{ repack_order_lines : "item_id"
+  inventory_batches ||--o{ repack_order_lines : "batch_id"
+  units_of_measure ||--o{ repack_order_lines : "uom_id"
+  parties ||--o{ purchase_invoices : "supplier_id"
+  warehouses ||--o{ purchase_invoices : "warehouse_id"
+  purchase_invoices ||--o{ purchase_invoice_items : "purchase_invoice_id"
+  items ||--o{ purchase_invoice_items : "item_id"
+  item_uoms ||--o{ purchase_invoice_items : "item_uom_id"
+  inventory_batches |o--o{ purchase_invoice_items : "batch_id"
+  purchase_invoices ||--o{ purchase_returns : "purchase_invoice_id"
+  purchase_returns ||--o{ purchase_return_items : "purchase_return_id"
+  purchase_invoice_items ||--o{ purchase_return_items : "purchase_invoice_item_id"
+  inventory_batches ||--o{ purchase_return_items : "batch_id"
+  parties |o--o{ sales_invoices : "customer_id"
+  warehouses ||--o{ sales_invoices : "warehouse_id"
+  sales_invoices ||--o{ sales_invoice_items : "sales_invoice_id"
+  items ||--o{ sales_invoice_items : "item_id"
+  item_uoms ||--o{ sales_invoice_items : "item_uom_id"
+  sales_invoice_items ||--o{ sales_invoice_item_batches : "sales_invoice_item_id"
+  inventory_batches ||--o{ sales_invoice_item_batches : "batch_id"
+  sales_invoices ||--o{ sales_returns : "sales_invoice_id"
+  sales_returns ||--o{ sales_return_items : "sales_return_id"
+  sales_invoice_item_batches ||--o{ sales_return_items : "sales_invoice_item_batch_id"
+  parties |o--o{ payments : "party_id"
+  financial_accounts ||--o{ payments : "account_id"
+  payments ||--o{ payment_allocations : "payment_id"
+  financial_accounts ||--o{ expenses : "account_id"
+  financial_accounts ||--o{ treasury_transactions : "account_id"
+  roles ||--o{ users : "role_id"
+  users |o--o{ audit_logs : "user_id"
+  sales_invoices |o..o{ payment_allocations : "invoice_id (SALES)"
+  purchase_invoices |o..o{ payment_allocations : "invoice_id (PURCHASE)"

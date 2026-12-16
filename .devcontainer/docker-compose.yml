@@ -1,0 +1,46 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: atara-app
+    working_dir: /workspace
+    command: sleep infinity
+    volumes:
+      - ..:/workspace:cached
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      DATABASE_HOST: db
+      DATABASE_PORT: "5432"
+      DATABASE_USER: atara_user
+      DATABASE_PASSWORD: atara_pass
+      DATABASE_NAME: atara_erp
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    container_name: atara-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: atara_user
+      POSTGRES_PASSWORD: atara_pass
+      POSTGRES_DB: atara_erp
+    ports:
+      - "5432:5432"
+    volumes:
+      - atara_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atara_user -d atara_erp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  atara_pgdata:
+    name: atara_pgdata
