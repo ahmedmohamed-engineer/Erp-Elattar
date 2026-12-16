@@ -122,12 +122,12 @@ Do not bypass hooks with `--no-verify`. Fix the underlying issue instead.
 - Add/update tests for behavior changes. New modules require at least unit tests for domain rules.
 - Update `.env.example` and documentation when configuration or contracts change.
 - Never commit secrets, credentials, or local `.env` files.
-- CI (`Quality Gate`) must pass before merge; reviewers must verify the architectural guardrails in `ARCHITECTURE.md`.
+- CI (`Quality Gate`) must pass before merge; reviewers must verify the architectural guardrails in [`docs/architecture/ARCHITECTURE.md`](./docs/architecture/ARCHITECTURE.md).
 - Database schema changes must include a migration and be reviewed for decimal/UoM/ledger compatibility.
 
 ## Engineering Guardrails
 
-Before contributing business logic, read [`ARCHITECTURE.md`](./ARCHITECTURE.md). The non-negotiables are:
+Before contributing business logic, read [`docs/architecture/ARCHITECTURE.md`](./docs/architecture/ARCHITECTURE.md). The non-negotiables are:
 
 1. No floating-point math for quantities or money (`DECIMAL`/`NUMERIC` + `decimal.js`).
 2. All stock internally in `base_uom`.

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AppConfigModule } from './config/config.module';
+import { DatabaseModule } from './database';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
@@ -13,6 +14,7 @@ import { AppController } from './app.controller';
 @Module({
   imports: [
     AppConfigModule,
+    DatabaseModule,
     CatalogModule,
     InventoryModule,
     RepackingModule,
