@@ -1,3 +1,5 @@
+import type { PoolClient } from 'pg';
+
 export type IsolationLevel = 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE';
 
 export interface TransactionOptions {
@@ -7,6 +9,7 @@ export interface TransactionOptions {
 
 export interface TransactionContext {
   readonly id: string;
+  readonly client: PoolClient;
 }
 
 export interface TransactionRunner {

@@ -46,3 +46,32 @@ export class UnbalancedTransactionException extends DomainException {
     super('Transaction debits and credits are not balanced', 'UNBALANCED_TRANSACTION', context);
   }
 }
+
+export class EntityNotFoundException extends DomainException {
+  constructor(resource: string, id: string, context?: DomainErrorContext) {
+    super(`${resource} not found: ${id}`, 'ENTITY_NOT_FOUND', { resource, id, ...context });
+  }
+}
+
+export class DuplicateResourceException extends DomainException {
+  constructor(resource: string, field: string, value: string, context?: DomainErrorContext) {
+    super(`${resource} already exists with ${field} '${value}'`, 'DUPLICATE_RESOURCE', {
+      resource,
+      field,
+      value,
+      ...context,
+    });
+  }
+}
+
+export class InvalidReferenceException extends DomainException {
+  constructor(message = 'Referenced resource does not exist', context?: DomainErrorContext) {
+    super(message, 'INVALID_REFERENCE', context);
+  }
+}
+
+export class DomainValidationException extends DomainException {
+  constructor(message: string, context?: DomainErrorContext) {
+    super(message, 'DOMAIN_VALIDATION_ERROR', context);
+  }
+}

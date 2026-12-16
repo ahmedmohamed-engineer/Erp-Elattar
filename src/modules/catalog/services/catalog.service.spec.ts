@@ -1,0 +1,271 @@
+import type { TestingModule } from '@nestjs/testing';
+import { Test } from '@nestjs/testing';
+import type { PoolClient } from 'pg';
+import {
+  DomainValidationException,
+  DuplicateResourceException,
+  EntityNotFoundException,
+  UomConversionException,
+} from '../../../common/exceptions/domain-exceptions';
+import {
+  TRANSACTION_RUNNER,
+  type TransactionContext,
+  type TransactionOptions,
+  type TransactionRunner,
+} from '../../../common/transactions/transaction-runner';
+import type { CategoryRecord, ItemRecord, ItemUomRecord, UomRecord } from '../catalog.types';
+import { CatalogRepository } from '../repositories/catalog.repository';
+import { CatalogService } from './catalog.service';
+
+class FakeTransactionRunner implements TransactionRunner {
+  readonly client = { query: jest.fn() } as unknown as PoolClient;
+  readonly contexts: TransactionContext[] = [];
+
+  async run<T>(
+    work: (tx: TransactionContext) => Promise<T>,
+    _options?: TransactionOptions,
+  ): Promise<T> {
+    const context: TransactionContext = {
+      id: `tx-${this.contexts.length + 1}`,
+      client: this.client,
+    };
+    this.contexts.push(context);
+    const result = await work(context);
+    return result;
+  }
+}
+
+type Mocked<T> = { [K in keyof T]: jest.Mock };
+
+const category: CategoryRecord = {
+  id: '0b9c1e5a-1111-4111-8111-111111111111',
+  parentId: null,
+  code: 'CAT-1',
+  nameAr: 'فئة',
+  nameEn: null,
+  isActive: true,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const massUom: UomRecord = {
+  id: '0b9c1e5a-2222-4222-8222-222222222222',
+  code: 'G',
+  nameAr: 'جرام',
+  nameEn: 'Gram',
+  dimension: 'MASS',
+  isActive: true,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const volumeUom: UomRecord = {
+  ...massUom,
+  id: '0b9c1e5a-3333-4333-8333-333333333333',
+  code: 'ML',
+  nameAr: 'مل',
+  nameEn: 'Milliliter',
+  dimension: 'VOLUME',
+};
+
+const item: ItemRecord = {
+  id: '0b9c1e5a-4444-4444-8444-444444444444',
+  categoryId: category.id,
+  baseUomId: massUom.id,
+  sku: 'SKU-1',
+  nameAr: 'صنف',
+  nameEn: null,
+  itemType: 'STOCKED',
+  minStockAlert: null,
+  isActive: true,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const itemUom: ItemUomRecord = {
+  id: '0b9c1e5a-5555-4555-8555-555555555555',
+  itemId: item.id,
+  uomId: massUom.id,
+  conversionFactor: '1.0000000000',
+  barcode: null,
+  retailPrice: null,
+  wholesalePrice: null,
+  isBase: true,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+function createRepositoryMock(): Mocked<CatalogRepository> {
+  return {
+    findCategoryById: jest.fn(),
+    findUomById: jest.fn(),
+    findItemById: jest.fn(),
+    insertCategory: jest.fn(),
+    insertUom: jest.fn(),
+    insertItem: jest.fn(),
+    insertItemUom: jest.fn(),
+  };
+}
+
+describe('CatalogService', () => {
+  let service: CatalogService;
+  let repository: Mocked<CatalogRepository>;
+  let transactionRunner: FakeTransactionRunner;
+
+  beforeEach(async () => {
+    repository = createRepositoryMock();
+    transactionRunner = new FakeTransactionRunner();
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        CatalogService,
+        { provide: CatalogRepository, useValue: repository },
+        { provide: TRANSACTION_RUNNER, useValue: transactionRunner },
+      ],
+    }).compile();
+
+    service = module.get<CatalogService>(CatalogService);
+  });
+
+  describe('createItem', () => {
+    const dto = {
+      categoryId: category.id,
+      baseUomId: massUom.id,
+      sku: ' sku-1 ',
+      nameAr: 'صنف',
+      itemType: 'STOCKED' as const,
+      minStockAlert: '1.5',
+    };
+
+    beforeEach(() => {
+      repository.findCategoryById.mockResolvedValue(category);
+      repository.findUomById.mockResolvedValue(massUom);
+      repository.insertItem.mockResolvedValue(item);
+      repository.insertItemUom.mockResolvedValue(itemUom);
+    });
+
+    it('creates the item and its base UoM row inside one transaction', async () => {
+      const result = await service.createItem(dto);
+
+      expect(transactionRunner.contexts).toHaveLength(1);
+      expect(repository.insertItem).toHaveBeenCalledWith(
+        {
+          categoryId: category.id,
+          baseUomId: massUom.id,
+          sku: 'SKU-1',
+          nameAr: 'صنف',
+          nameEn: null,
+          itemType: 'STOCKED',
+          minStockAlert: '1.500000',
+        },
+        transactionRunner.client,
+      );
+      expect(repository.insertItemUom).toHaveBeenCalledWith(
+        {
+          itemId: item.id,
+          uomId: massUom.id,
+          conversionFactor: '1.0000000000',
+          barcode: null,
+          retailPrice: null,
+          wholesalePrice: null,
+          isBase: true,
+        },
+        transactionRunner.client,
+      );
+      expect(result).toBe(item);
+    });
+
+    it('rejects an unknown category before writing anything', async () => {
+      repository.findCategoryById.mockResolvedValue(null);
+
+      await expect(service.createItem(dto)).rejects.toBeInstanceOf(EntityNotFoundException);
+      expect(repository.insertItem).not.toHaveBeenCalled();
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown base UoM before writing anything', async () => {
+      repository.findUomById.mockResolvedValue(null);
+
+      await expect(service.createItem(dto)).rejects.toBeInstanceOf(EntityNotFoundException);
+      expect(repository.insertItem).not.toHaveBeenCalled();
+    });
+
+    it('rejects a negative min stock alert', async () => {
+      await expect(service.createItem({ ...dto, minStockAlert: '-1' })).rejects.toThrow(
+        'Quantity must not be negative',
+      );
+      expect(repository.insertItem).not.toHaveBeenCalled();
+    });
+
+    it('propagates repository failures so the transaction rolls back', async () => {
+      repository.insertItem.mockRejectedValue(
+        new DuplicateResourceException('Item', 'items_sku_key', 'SKU-1'),
+      );
+
+      await expect(service.createItem(dto)).rejects.toBeInstanceOf(DuplicateResourceException);
+    });
+  });
+
+  describe('addItemUom', () => {
+    const dto = { uomId: massUom.id, conversionFactor: '1000', retailPrice: '12.34567' };
+
+    beforeEach(() => {
+      repository.findItemById.mockResolvedValue(item);
+      repository.findUomById.mockResolvedValue(massUom);
+      repository.insertItemUom.mockResolvedValue(itemUom);
+    });
+
+    it('normalizes prices with DecimalMath and validates the factor', async () => {
+      await service.addItemUom(item.id, dto);
+
+      expect(repository.insertItemUom).toHaveBeenCalledWith(
+        {
+          itemId: item.id,
+          uomId: massUom.id,
+          conversionFactor: '1000.0000000000',
+          barcode: null,
+          retailPrice: '12.3457',
+          wholesalePrice: null,
+          isBase: false,
+        },
+        transactionRunner.client,
+      );
+    });
+
+    it('rejects a UoM from another dimension', async () => {
+      repository.findUomById.mockImplementation((id: string) =>
+        Promise.resolve(id === volumeUom.id ? volumeUom : massUom),
+      );
+
+      await expect(
+        service.addItemUom(item.id, { ...dto, uomId: volumeUom.id }),
+      ).rejects.toBeInstanceOf(UomConversionException);
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-positive conversion factor', async () => {
+      await expect(
+        service.addItemUom(item.id, { ...dto, conversionFactor: '0' }),
+      ).rejects.toBeInstanceOf(UomConversionException);
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+
+    it('rejects a negative retail price', async () => {
+      await expect(
+        service.addItemUom(item.id, { ...dto, retailPrice: '-0.01' }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createCategory', () => {
+    it('rejects an unknown parent category', async () => {
+      repository.findCategoryById.mockResolvedValue(null);
+
+      await expect(
+        service.createCategory({ parentId: category.id, code: 'cat-2', nameAr: 'فئة 2' }),
+      ).rejects.toBeInstanceOf(EntityNotFoundException);
+      expect(repository.insertCategory).not.toHaveBeenCalled();
+    });
+  });
+});
