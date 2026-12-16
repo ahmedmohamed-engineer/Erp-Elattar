@@ -16,7 +16,7 @@ export class DatabaseService implements OnApplicationShutdown, OnModuleDestroy {
   private readonly poolInstance: Pool;
   private closed = false;
 
-  private constructor(config: DatabaseConfig) {
+  constructor(config: DatabaseConfig) {
     this.poolInstance = new Pool({
       host: config.host,
       port: config.port,
