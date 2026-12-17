@@ -1,0 +1,392 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DecimalMath } from '../../../common/decimal.math';
+import {
+  DomainValidationException,
+  DuplicateResourceException,
+  EntityNotFoundException,
+  InsufficientStockException,
+  InvalidQuantityException,
+} from '../../../common/exceptions/domain-exceptions';
+import {
+  TRANSACTION_RUNNER,
+  type TransactionContext,
+  type TransactionRunner,
+} from '../../../common/transactions/transaction-runner';
+import { UomConversionService } from '../../../common/uom/uom-conversion.service';
+import { CatalogService } from '../../catalog/services/catalog.service';
+import type { CreateWarehouseDto } from '../dto/create-warehouse.dto';
+import type { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
+import type { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
+import type { RecordOutboundMovementDto } from '../dto/record-outbound-movement.dto';
+import type { ReverseMovementDto } from '../dto/reverse-movement.dto';
+import type {
+  FefoAllocation,
+  FefoAllocationResult,
+  InboundMovementType,
+  InventoryBatchRecord,
+  OutboundMovementType,
+  StockMovementRecord,
+  StockRefType,
+  WarehouseRecord,
+} from '../inventory.types';
+import { InventoryRepository } from '../repositories/inventory.repository';
+
+const QUANTITY_SCALE = 6;
+const COST_SCALE = 6;
+
+const INBOUND_REF_TYPE: Record<InboundMovementType, StockRefType> = {
+  OPENING_BALANCE: 'OPENING_BALANCE',
+  PURCHASE_IN: 'PURCHASE_INVOICE',
+  SALES_RETURN_IN: 'SALES_RETURN',
+  TRANSFER_IN: 'STOCK_TRANSFER',
+  REPACK_IN: 'REPACK_ORDER',
+};
+
+const OUTBOUND_REF_TYPE: Record<OutboundMovementType, StockRefType> = {
+  PURCHASE_RETURN_OUT: 'PURCHASE_RETURN',
+  SALES_OUT: 'SALES_INVOICE',
+  TRANSFER_OUT: 'STOCK_TRANSFER',
+  REPACK_OUT: 'REPACK_ORDER',
+  REPACK_WASTE: 'REPACK_ORDER',
+};
+
+type CatalogItem = Awaited<ReturnType<CatalogService['getItem']>>;
+
+function normalizeCode(value: string): string {
+  return value.trim().toUpperCase();
+}
+
+function normalizeNonNegative(value: string, field: string, scale: number): string {
+  const amount = DecimalMath.of(value);
+  if (amount.isNegative()) {
+    throw new DomainValidationException(`${field} must not be negative`, { field, value });
+  }
+  return DecimalMath.toScaledString(amount, scale);
+}
+
+@Injectable()
+export class InventoryService {
+  constructor(
+    private readonly inventoryRepository: InventoryRepository,
+    private readonly catalogService: CatalogService,
+    @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
+  ) {}
+
+  async createWarehouse(dto: CreateWarehouseDto): Promise<WarehouseRecord> {
+    return this.transactionRunner.run(async (tx: TransactionContext) => {
+      return this.inventoryRepository.insertWarehouse(
+        {
+          code: normalizeCode(dto.code),
+          nameAr: dto.nameAr.trim(),
+          nameEn: dto.nameEn === undefined || dto.nameEn.trim() === '' ? null : dto.nameEn.trim(),
+        },
+        tx.client,
+      );
+    });
+  }
+
+  async listWarehouses(): Promise<WarehouseRecord[]> {
+    return this.inventoryRepository.listWarehouses();
+  }
+
+  async getWarehouse(id: string): Promise<WarehouseRecord> {
+    const warehouse = await this.inventoryRepository.findWarehouseById(id);
+    if (warehouse === null) {
+      throw new EntityNotFoundException('Warehouse', id);
+    }
+    return warehouse;
+  }
+
+  async listBatches(query: ListBatchesQueryDto): Promise<InventoryBatchRecord[]> {
+    return this.inventoryRepository.listBatches(query.warehouseId, query.itemId);
+  }
+
+  /**
+   * Records an inbound stock movement (receipt/opening balance) by creating a
+   * new stock layer and then inserting the append-only ledger row. The ledger
+   * trigger derives remaining_qty from the movement, so the layer starts at 0.
+   */
+  async recordInbound(
+    dto: RecordInboundMovementDto,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const item = await this.catalogService.getItem(dto.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(dto.warehouseId, tx.client);
+
+      const baseQty = await this.toBaseQuantity(dto.itemId, dto.quantity, dto.uomId, tx.client);
+      const unitCost = normalizeNonNegative(dto.unitCost, 'Unit cost', COST_SCALE);
+      const refType = INBOUND_REF_TYPE[dto.movementType];
+      this.assertReference(dto.movementType, refType, dto.refId);
+      this.assertDates(dto.productionDate, dto.expiryDate);
+
+      const batch = await this.inventoryRepository.insertBatch(
+        {
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+          batchNumber: dto.batchNumber.trim(),
+          unitCost,
+          initialQty: baseQty,
+          remainingQty: DecimalMath.toScaledString('0', QUANTITY_SCALE),
+          productionDate: dto.productionDate ?? null,
+          expiryDate: dto.expiryDate ?? null,
+        },
+        tx.client,
+      );
+
+      return this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+          batchId: batch.id,
+          movementType: dto.movementType,
+          refType,
+          refId: dto.refId ?? null,
+          qtyChange: baseQty,
+          costSnapshot: unitCost,
+          balanceAfter: baseQty,
+          createdBy: dto.createdBy,
+          sourceLineId: dto.sourceLineId ?? null,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
+    });
+  }
+
+  /**
+   * Allocates an outbound quantity across FEFO-eligible layers. The repository
+   * locks layers with SELECT ... FOR UPDATE in FEFO order and movements are
+   * inserted in the very same order, so batch locks are always acquired in
+   * deterministic order. Throws InsufficientStockException when demand cannot
+   * be met, rolling back any partial allocation with the transaction.
+   */
+  async issueStockFefo(
+    dto: RecordOutboundMovementDto,
+    context?: TransactionContext,
+  ): Promise<FefoAllocationResult> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const item = await this.catalogService.getItem(dto.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(dto.warehouseId, tx.client);
+
+      const requestedQty = await this.toBaseQuantity(
+        dto.itemId,
+        dto.quantity,
+        dto.uomId,
+        tx.client,
+      );
+      const refType = OUTBOUND_REF_TYPE[dto.movementType];
+
+      const layers = await this.inventoryRepository.lockEligibleBatchesForUpdate(
+        dto.warehouseId,
+        dto.itemId,
+        tx.client,
+      );
+
+      let outstanding = DecimalMath.of(requestedQty);
+      const allocations: FefoAllocation[] = [];
+
+      for (const layer of layers) {
+        if (!outstanding.gt(0)) {
+          break;
+        }
+
+        const available = DecimalMath.of(layer.remainingQty);
+        if (!available.gt(0)) {
+          continue;
+        }
+
+        const take = DecimalMath.min(available, outstanding);
+        const movement = await this.inventoryRepository.insertStockMovement(
+          {
+            warehouseId: dto.warehouseId,
+            itemId: dto.itemId,
+            batchId: layer.id,
+            movementType: dto.movementType,
+            refType,
+            refId: dto.refId,
+            qtyChange: DecimalMath.toScaledString(DecimalMath.mul(take, -1), QUANTITY_SCALE),
+            costSnapshot: layer.unitCost,
+            balanceAfter: DecimalMath.toScaledString(
+              DecimalMath.sub(available, take),
+              QUANTITY_SCALE,
+            ),
+            createdBy: dto.createdBy,
+            sourceLineId: dto.sourceLineId ?? null,
+            reversesMovementId: null,
+          },
+          tx.client,
+        );
+
+        allocations.push({
+          batchId: layer.id,
+          qty: take.toString(),
+          unitCost: layer.unitCost,
+          movementId: movement.id,
+        });
+        outstanding = DecimalMath.sub(outstanding, take);
+      }
+
+      if (outstanding.gt(0)) {
+        const allocated = DecimalMath.sub(requestedQty, outstanding);
+        throw new InsufficientStockException(allocated.toString(), requestedQty, {
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+        });
+      }
+
+      return { requestedQty, allocatedQty: requestedQty, allocations };
+    });
+  }
+
+  /**
+   * Reverses a ledger movement by appending an opposite-sign REVERSAL_* row on
+   * the same batch. The original movement is never mutated or deleted.
+   */
+  async reverseMovement(
+    movementId: string,
+    dto: ReverseMovementDto,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const original = await this.inventoryRepository.findMovementById(movementId, tx.client);
+      if (original === null) {
+        throw new EntityNotFoundException('Stock movement', movementId);
+      }
+
+      if (original.movementType === 'REVERSAL_IN' || original.movementType === 'REVERSAL_OUT') {
+        throw new DomainValidationException('Cannot reverse a reversal movement', {
+          movementId,
+          movementType: original.movementType,
+        });
+      }
+
+      const existingReversalId = await this.inventoryRepository.findReversalMovementId(
+        original.id,
+        tx.client,
+      );
+      if (existingReversalId !== null) {
+        throw new DuplicateResourceException(
+          'Stock movement reversal',
+          'reverses_movement_id',
+          original.id,
+          { existingReversalId },
+        );
+      }
+
+      const originalQty = DecimalMath.of(original.qtyChange);
+      const reversedQty = originalQty.isNegative() ? originalQty.abs() : originalQty.neg();
+      const movementType = originalQty.isNegative() ? 'REVERSAL_IN' : 'REVERSAL_OUT';
+
+      return this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: original.warehouseId,
+          itemId: original.itemId,
+          batchId: original.batchId,
+          movementType,
+          refType: original.refType,
+          refId: original.refId,
+          qtyChange: DecimalMath.toScaledString(reversedQty, QUANTITY_SCALE),
+          costSnapshot: original.costSnapshot,
+          balanceAfter: DecimalMath.toScaledString(
+            DecimalMath.add(original.balanceAfter, reversedQty),
+            QUANTITY_SCALE,
+          ),
+          createdBy: dto.createdBy,
+          sourceLineId: original.sourceLineId,
+          reversesMovementId: original.id,
+        },
+        tx.client,
+      );
+    });
+  }
+
+  private runInTransaction<T>(
+    context: TransactionContext | undefined,
+    work: (tx: TransactionContext) => Promise<T>,
+  ): Promise<T> {
+    return context === undefined ? this.transactionRunner.run(work) : work(context);
+  }
+
+  private async toBaseQuantity(
+    itemId: string,
+    enteredQty: string,
+    uomId: string | undefined,
+    client: PoolClient,
+  ): Promise<string> {
+    const factor =
+      uomId === undefined
+        ? '1'
+        : await this.catalogService.getConversionFactor(itemId, uomId, client);
+    const baseQty = UomConversionService.convert(enteredQty, factor, 'TO_BASE');
+    const parsed = DecimalMath.of(baseQty);
+    if (!parsed.gt(0)) {
+      throw new InvalidQuantityException('Quantity must be greater than zero', {
+        enteredQty,
+        uomId,
+      });
+    }
+    return DecimalMath.toScaledString(parsed, QUANTITY_SCALE);
+  }
+
+  private assertStockedItem(item: CatalogItem): void {
+    if (!item.isActive) {
+      throw new DomainValidationException('Item is inactive', { itemId: item.id });
+    }
+    if (item.itemType !== 'STOCKED') {
+      throw new DomainValidationException('Stock movements require a STOCKED item', {
+        itemId: item.id,
+        itemType: item.itemType,
+      });
+    }
+  }
+
+  private async assertActiveWarehouse(warehouseId: string, client: PoolClient): Promise<void> {
+    const warehouse = await this.inventoryRepository.findWarehouseById(warehouseId, client);
+    if (warehouse === null) {
+      throw new EntityNotFoundException('Warehouse', warehouseId);
+    }
+    if (!warehouse.isActive) {
+      throw new DomainValidationException('Warehouse is inactive', { warehouseId });
+    }
+  }
+
+  private assertReference(
+    movementType: InboundMovementType,
+    refType: StockRefType,
+    refId: string | undefined,
+  ): void {
+    if (movementType === 'OPENING_BALANCE') {
+      if (refId !== undefined) {
+        throw new DomainValidationException(
+          'Opening balance movements must not reference a document',
+          { movementType, refId },
+        );
+      }
+      return;
+    }
+
+    if (refId === undefined) {
+      throw new DomainValidationException(
+        `Movement ${movementType} requires a ${refType} reference`,
+        { movementType, refType },
+      );
+    }
+  }
+
+  private assertDates(productionDate: string | undefined, expiryDate: string | undefined): void {
+    if (
+      productionDate !== undefined &&
+      expiryDate !== undefined &&
+      Date.parse(expiryDate) < Date.parse(productionDate)
+    ) {
+      throw new DomainValidationException('expiryDate must be on or after productionDate', {
+        productionDate,
+        expiryDate,
+      });
+    }
+  }
+}

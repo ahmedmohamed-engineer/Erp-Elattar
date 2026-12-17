@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
 import {
   DomainValidationException,
@@ -45,7 +46,7 @@ function normalizeQuantity(value: string): string {
 
 function normalizeConversionFactor(value: string): string {
   const factor = DecimalMath.of(value);
-  if (!factor.isPositive()) {
+  if (!factor.gt(0)) {
     throw new UomConversionException('Conversion factor must be positive', { value });
   }
   return DecimalMath.toScaledString(factor, CONVERSION_FACTOR_SCALE);
@@ -192,11 +193,28 @@ export class CatalogService {
     });
   }
 
-  async getItem(id: string): Promise<ItemRecord> {
-    const item = await this.catalogRepository.findItemById(id);
+  async getItem(id: string, client?: PoolClient): Promise<ItemRecord> {
+    const item = await this.catalogRepository.findItemById(id, client);
     if (item === null) {
       throw new EntityNotFoundException('Item', id);
     }
     return item;
+  }
+
+  async getConversionFactor(itemId: string, uomId: string, client?: PoolClient): Promise<string> {
+    const item = await this.getItem(itemId, client);
+    if (uomId === item.baseUomId) {
+      return '1';
+    }
+
+    const itemUom = await this.catalogRepository.findItemUomByItemAndUom(itemId, uomId, client);
+    if (itemUom === null) {
+      throw new UomConversionException(
+        `Unit of measure ${uomId} is not configured for item ${itemId}`,
+        { itemId, uomId },
+      );
+    }
+
+    return itemUom.conversionFactor;
   }
 }

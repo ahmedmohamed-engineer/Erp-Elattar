@@ -1,0 +1,441 @@
+import type { TestingModule } from '@nestjs/testing';
+import { Test } from '@nestjs/testing';
+import type { PoolClient } from 'pg';
+import {
+  DomainValidationException,
+  DuplicateResourceException,
+  EntityNotFoundException,
+  InsufficientStockException,
+} from '../../../common/exceptions/domain-exceptions';
+import {
+  TRANSACTION_RUNNER,
+  type TransactionContext,
+  type TransactionOptions,
+  type TransactionRunner,
+} from '../../../common/transactions/transaction-runner';
+import { CatalogService } from '../../catalog/services/catalog.service';
+import type {
+  InventoryBatchRecord,
+  StockMovementRecord,
+  WarehouseRecord,
+} from '../inventory.types';
+import { InventoryRepository } from '../repositories/inventory.repository';
+import { InventoryService } from './inventory.service';
+
+class FakeTransactionRunner implements TransactionRunner {
+  readonly client = { query: jest.fn() } as unknown as PoolClient;
+  readonly contexts: TransactionContext[] = [];
+
+  async run<T>(
+    work: (tx: TransactionContext) => Promise<T>,
+    _options?: TransactionOptions,
+  ): Promise<T> {
+    const context: TransactionContext = {
+      id: `tx-${this.contexts.length + 1}`,
+      client: this.client,
+    };
+    this.contexts.push(context);
+    const result = await work(context);
+    return result;
+  }
+}
+
+type Mocked<T> = { [K in keyof T]: jest.Mock };
+
+type CatalogItem = Awaited<ReturnType<CatalogService['getItem']>>;
+
+const warehouseId = '0b9c1e5a-1111-4111-8111-111111111111';
+const itemId = '0b9c1e5a-2222-4222-8222-222222222222';
+const kgUomId = '0b9c1e5a-3333-4333-8333-333333333333';
+const userId = '0b9c1e5a-4444-4444-8444-444444444444';
+const invoiceId = '0b9c1e5a-5555-4555-8555-555555555555';
+const batchAId = '0b9c1e5a-6666-4666-8666-666666666666';
+const batchBId = '0b9c1e5a-7777-4777-8777-777777777777';
+
+const timestamp = new Date('2026-01-01T00:00:00.000Z');
+
+const warehouse: WarehouseRecord = {
+  id: warehouseId,
+  code: 'WH-1',
+  nameAr: 'المخزن الرئيسي',
+  nameEn: 'Main warehouse',
+  isActive: true,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+const item: CatalogItem = {
+  id: itemId,
+  categoryId: '0b9c1e5a-8888-4888-8888-888888888888',
+  baseUomId: kgUomId,
+  sku: 'SKU-1',
+  nameAr: 'صنف',
+  nameEn: null,
+  itemType: 'STOCKED',
+  minStockAlert: null,
+  isActive: true,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+const serviceItem: CatalogItem = { ...item, itemType: 'SERVICE' };
+
+const batchA: InventoryBatchRecord = {
+  id: batchAId,
+  warehouseId,
+  itemId,
+  batchNumber: 'LOT-A',
+  unitCost: '5.000000',
+  initialQty: '100.000000',
+  remainingQty: '100.000000',
+  productionDate: null,
+  expiryDate: '2026-03-01',
+  status: 'ACTIVE',
+  receivedAt: timestamp,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+const batchB: InventoryBatchRecord = {
+  ...batchA,
+  id: batchBId,
+  batchNumber: 'LOT-B',
+  remainingQty: '80.000000',
+  expiryDate: '2026-06-01',
+};
+
+function stockMovement(overrides: Partial<StockMovementRecord> = {}): StockMovementRecord {
+  return {
+    id: '1',
+    warehouseId,
+    itemId,
+    batchId: batchAId,
+    movementType: 'SALES_OUT',
+    refType: 'SALES_INVOICE',
+    refId: invoiceId,
+    qtyChange: '-100.000000',
+    costSnapshot: '5.000000',
+    balanceAfter: '0.000000',
+    createdBy: userId,
+    sourceLineId: null,
+    reversesMovementId: null,
+    createdAt: timestamp,
+    ...overrides,
+  };
+}
+
+function createRepositoryMock(): Mocked<InventoryRepository> {
+  return {
+    findWarehouseById: jest.fn(),
+    listWarehouses: jest.fn(),
+    insertWarehouse: jest.fn(),
+    findBatchById: jest.fn(),
+    listBatches: jest.fn(),
+    lockEligibleBatchesForUpdate: jest.fn(),
+    insertBatch: jest.fn(),
+    insertStockMovement: jest.fn(),
+    findMovementById: jest.fn(),
+    findReversalMovementId: jest.fn(),
+  };
+}
+
+function createCatalogMock(): Mocked<CatalogService> {
+  return {
+    getItem: jest.fn(),
+    getConversionFactor: jest.fn(),
+    createCategory: jest.fn(),
+    createUom: jest.fn(),
+    createItem: jest.fn(),
+    addItemUom: jest.fn(),
+  };
+}
+
+describe('InventoryService', () => {
+  let service: InventoryService;
+  let repository: Mocked<InventoryRepository>;
+  let catalog: Mocked<CatalogService>;
+  let transactionRunner: FakeTransactionRunner;
+
+  beforeEach(async () => {
+    repository = createRepositoryMock();
+    catalog = createCatalogMock();
+    transactionRunner = new FakeTransactionRunner();
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        InventoryService,
+        { provide: InventoryRepository, useValue: repository },
+        { provide: CatalogService, useValue: catalog },
+        { provide: TRANSACTION_RUNNER, useValue: transactionRunner },
+      ],
+    }).compile();
+
+    service = module.get<InventoryService>(InventoryService);
+
+    catalog.getItem.mockResolvedValue(item);
+    catalog.getConversionFactor.mockResolvedValue('1');
+    repository.findWarehouseById.mockResolvedValue(warehouse);
+  });
+
+  describe('warehouses', () => {
+    it('normalizes the code and inserts inside a transaction', async () => {
+      repository.insertWarehouse.mockResolvedValue(warehouse);
+
+      const result = await service.createWarehouse({ code: ' wh-1 ', nameAr: 'Main' });
+
+      expect(repository.insertWarehouse).toHaveBeenCalledWith(
+        { code: 'WH-1', nameAr: 'Main', nameEn: null },
+        transactionRunner.client,
+      );
+      expect(result).toBe(warehouse);
+    });
+
+    it('throws EntityNotFoundException for an unknown warehouse', async () => {
+      repository.findWarehouseById.mockResolvedValue(null);
+
+      await expect(service.getWarehouse(warehouseId)).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
+    });
+  });
+
+  describe('recordInbound', () => {
+    const dto = {
+      warehouseId,
+      itemId,
+      quantity: '2',
+      uomId: kgUomId,
+      unitCost: '5',
+      batchNumber: 'LOT-A',
+      movementType: 'PURCHASE_IN' as const,
+      refId: invoiceId,
+      createdBy: userId,
+    };
+
+    beforeEach(() => {
+      catalog.getConversionFactor.mockResolvedValue('1000');
+      repository.insertBatch.mockResolvedValue(batchA);
+      repository.insertStockMovement.mockResolvedValue(
+        stockMovement({
+          movementType: 'PURCHASE_IN',
+          qtyChange: '2000.000000',
+          refType: 'PURCHASE_INVOICE',
+        }),
+      );
+    });
+
+    it('converts to base UoM, creates a zero-balance layer and the ledger row', async () => {
+      await service.recordInbound(dto);
+
+      expect(transactionRunner.contexts).toHaveLength(1);
+      expect(catalog.getConversionFactor).toHaveBeenCalledWith(
+        itemId,
+        kgUomId,
+        transactionRunner.client,
+      );
+      expect(repository.insertBatch).toHaveBeenCalledWith(
+        {
+          warehouseId,
+          itemId,
+          batchNumber: 'LOT-A',
+          unitCost: '5.000000',
+          initialQty: '2000.000000',
+          remainingQty: '0.000000',
+          productionDate: null,
+          expiryDate: null,
+        },
+        transactionRunner.client,
+      );
+      expect(repository.insertStockMovement).toHaveBeenCalledWith(
+        {
+          warehouseId,
+          itemId,
+          batchId: batchAId,
+          movementType: 'PURCHASE_IN',
+          refType: 'PURCHASE_INVOICE',
+          refId: invoiceId,
+          qtyChange: '2000.000000',
+          costSnapshot: '5.000000',
+          balanceAfter: '2000.000000',
+          createdBy: userId,
+          sourceLineId: null,
+          reversesMovementId: null,
+        },
+        transactionRunner.client,
+      );
+    });
+
+    it('rejects non-stocked items before writing anything', async () => {
+      catalog.getItem.mockResolvedValue(serviceItem);
+
+      await expect(service.recordInbound(dto)).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.insertBatch).not.toHaveBeenCalled();
+    });
+
+    it('rejects an opening balance that references a document', async () => {
+      await expect(
+        service.recordInbound({ ...dto, movementType: 'OPENING_BALANCE', refId: invoiceId }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.insertBatch).not.toHaveBeenCalled();
+    });
+
+    it('rejects a document-bound movement without a reference', async () => {
+      await expect(service.recordInbound({ ...dto, refId: undefined })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.insertBatch).not.toHaveBeenCalled();
+    });
+
+    it('propagates repository failures so the transaction rolls back', async () => {
+      repository.insertStockMovement.mockRejectedValue(
+        new DuplicateResourceException('Stock movement', 'uq_stock_movements_source_line', 'dup'),
+      );
+
+      await expect(service.recordInbound(dto)).rejects.toBeInstanceOf(DuplicateResourceException);
+    });
+
+    it('reuses an externally provided TransactionContext instead of opening one', async () => {
+      const externalClient = { query: jest.fn() } as unknown as PoolClient;
+      const externalContext: TransactionContext = { id: 'external-tx', client: externalClient };
+
+      await service.recordInbound(dto, externalContext);
+
+      expect(transactionRunner.contexts).toHaveLength(0);
+      expect(repository.insertBatch).toHaveBeenCalledWith(expect.anything(), externalClient);
+    });
+  });
+
+  describe('issueStockFefo', () => {
+    const dto = {
+      warehouseId,
+      itemId,
+      quantity: '150',
+      movementType: 'SALES_OUT' as const,
+      refId: invoiceId,
+      createdBy: userId,
+    };
+
+    it('allocates across FEFO layers in deterministic order', async () => {
+      repository.lockEligibleBatchesForUpdate.mockResolvedValue([batchA, batchB]);
+      repository.insertStockMovement
+        .mockResolvedValueOnce(
+          stockMovement({ id: '11', qtyChange: '-100.000000', balanceAfter: '0.000000' }),
+        )
+        .mockResolvedValueOnce(
+          stockMovement({
+            id: '12',
+            batchId: batchBId,
+            qtyChange: '-50.000000',
+            balanceAfter: '30.000000',
+          }),
+        );
+
+      const result = await service.issueStockFefo(dto);
+
+      expect(repository.lockEligibleBatchesForUpdate).toHaveBeenCalledWith(
+        warehouseId,
+        itemId,
+        transactionRunner.client,
+      );
+      expect(repository.insertStockMovement).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          batchId: batchAId,
+          qtyChange: '-100.000000',
+          refType: 'SALES_INVOICE',
+        }),
+        transactionRunner.client,
+      );
+      expect(repository.insertStockMovement).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ batchId: batchBId, qtyChange: '-50.000000' }),
+        transactionRunner.client,
+      );
+      expect(result.allocations).toEqual([
+        { batchId: batchAId, qty: '100', unitCost: '5.000000', movementId: '11' },
+        { batchId: batchBId, qty: '50', unitCost: '5.000000', movementId: '12' },
+      ]);
+    });
+
+    it('throws InsufficientStockException and lets the transaction roll back when demand cannot be met', async () => {
+      repository.lockEligibleBatchesForUpdate.mockResolvedValue([batchA, batchB]);
+      repository.insertStockMovement
+        .mockResolvedValueOnce(stockMovement({ id: '11' }))
+        .mockResolvedValueOnce(stockMovement({ id: '12', batchId: batchBId }));
+
+      await expect(service.issueStockFefo({ ...dto, quantity: '200' })).rejects.toBeInstanceOf(
+        InsufficientStockException,
+      );
+    });
+
+    it('converts an entered UoM quantity before allocating', async () => {
+      catalog.getConversionFactor.mockResolvedValue('1000');
+      repository.lockEligibleBatchesForUpdate.mockResolvedValue([batchA]);
+      repository.insertStockMovement.mockResolvedValue(stockMovement({ id: '11' }));
+
+      await service.issueStockFefo({ ...dto, quantity: '0.1', uomId: kgUomId });
+
+      expect(repository.insertStockMovement).toHaveBeenCalledWith(
+        expect.objectContaining({ qtyChange: '-100.000000' }),
+        transactionRunner.client,
+      );
+    });
+  });
+
+  describe('reverseMovement', () => {
+    it('appends an opposite-sign REVERSAL_IN movement on the same batch', async () => {
+      repository.findMovementById.mockResolvedValue(stockMovement());
+      repository.findReversalMovementId.mockResolvedValue(null);
+      repository.insertStockMovement.mockResolvedValue(
+        stockMovement({
+          id: '20',
+          movementType: 'REVERSAL_IN',
+          qtyChange: '100.000000',
+          reversesMovementId: '1',
+        }),
+      );
+
+      await service.reverseMovement('1', { createdBy: userId });
+
+      expect(repository.insertStockMovement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: batchAId,
+          movementType: 'REVERSAL_IN',
+          qtyChange: '100.000000',
+          reversesMovementId: '1',
+          refType: 'SALES_INVOICE',
+          refId: invoiceId,
+        }),
+        transactionRunner.client,
+      );
+    });
+
+    it('rejects reversing a movement twice', async () => {
+      repository.findMovementById.mockResolvedValue(stockMovement());
+      repository.findReversalMovementId.mockResolvedValue('21');
+
+      await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
+        DuplicateResourceException,
+      );
+      expect(repository.insertStockMovement).not.toHaveBeenCalled();
+    });
+
+    it('rejects reversing a reversal movement', async () => {
+      repository.findMovementById.mockResolvedValue(
+        stockMovement({ movementType: 'REVERSAL_IN', qtyChange: '100.000000' }),
+      );
+
+      await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+    });
+
+    it('throws EntityNotFoundException for an unknown movement', async () => {
+      repository.findMovementById.mockResolvedValue(null);
+
+      await expect(service.reverseMovement('999', { createdBy: userId })).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
+    });
+  });
+});

@@ -1,0 +1,89 @@
+export type BatchStatus = 'ACTIVE' | 'QUARANTINED' | 'DEPLETED' | 'DISPOSED';
+
+export type StockMovementType =
+  | 'OPENING_BALANCE'
+  | 'PURCHASE_IN'
+  | 'PURCHASE_RETURN_OUT'
+  | 'SALES_OUT'
+  | 'SALES_RETURN_IN'
+  | 'TRANSFER_OUT'
+  | 'TRANSFER_IN'
+  | 'REPACK_IN'
+  | 'REPACK_OUT'
+  | 'REPACK_WASTE'
+  | 'ADJUSTMENT_IN'
+  | 'ADJUSTMENT_OUT'
+  | 'REVERSAL_IN'
+  | 'REVERSAL_OUT';
+
+export type StockRefType =
+  | 'PURCHASE_INVOICE'
+  | 'PURCHASE_RETURN'
+  | 'SALES_INVOICE'
+  | 'SALES_RETURN'
+  | 'STOCK_TRANSFER'
+  | 'REPACK_ORDER'
+  | 'STOCK_ADJUSTMENT'
+  | 'OPENING_BALANCE';
+
+export type InboundMovementType =
+  'OPENING_BALANCE' | 'PURCHASE_IN' | 'SALES_RETURN_IN' | 'TRANSFER_IN' | 'REPACK_IN';
+
+export type OutboundMovementType =
+  'PURCHASE_RETURN_OUT' | 'SALES_OUT' | 'TRANSFER_OUT' | 'REPACK_OUT' | 'REPACK_WASTE';
+
+export interface WarehouseRecord {
+  id: string;
+  code: string;
+  nameAr: string;
+  nameEn: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface InventoryBatchRecord {
+  id: string;
+  warehouseId: string;
+  itemId: string;
+  batchNumber: string;
+  unitCost: string;
+  initialQty: string;
+  remainingQty: string;
+  productionDate: string | null;
+  expiryDate: string | null;
+  status: BatchStatus;
+  receivedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StockMovementRecord {
+  id: string;
+  warehouseId: string;
+  itemId: string;
+  batchId: string;
+  movementType: StockMovementType;
+  refType: StockRefType;
+  refId: string | null;
+  qtyChange: string;
+  costSnapshot: string;
+  balanceAfter: string;
+  createdBy: string;
+  sourceLineId: string | null;
+  reversesMovementId: string | null;
+  createdAt: Date;
+}
+
+export interface FefoAllocation {
+  batchId: string;
+  qty: string;
+  unitCost: string;
+  movementId: string;
+}
+
+export interface FefoAllocationResult {
+  requestedQty: string;
+  allocatedQty: string;
+  allocations: FefoAllocation[];
+}
