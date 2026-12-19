@@ -32,6 +32,9 @@ export type InboundMovementType =
 export type OutboundMovementType =
   'PURCHASE_RETURN_OUT' | 'SALES_OUT' | 'TRANSFER_OUT' | 'REPACK_OUT' | 'REPACK_WASTE';
 
+export type BatchIssueMovementType =
+  'PURCHASE_RETURN_OUT' | 'TRANSFER_OUT' | 'REPACK_OUT' | 'REPACK_WASTE';
+
 export interface WarehouseRecord {
   id: string;
   code: string;

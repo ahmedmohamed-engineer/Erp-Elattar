@@ -20,7 +20,9 @@ import type { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
 import type { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
 import type { RecordOutboundMovementDto } from '../dto/record-outbound-movement.dto';
 import type { ReverseMovementDto } from '../dto/reverse-movement.dto';
+import type { IssueFromBatchDto } from '../dto/issue-from-batch.dto';
 import type {
+  BatchIssueMovementType,
   FefoAllocation,
   FefoAllocationResult,
   InboundMovementType,
@@ -46,6 +48,13 @@ const INBOUND_REF_TYPE: Record<InboundMovementType, StockRefType> = {
 const OUTBOUND_REF_TYPE: Record<OutboundMovementType, StockRefType> = {
   PURCHASE_RETURN_OUT: 'PURCHASE_RETURN',
   SALES_OUT: 'SALES_INVOICE',
+  TRANSFER_OUT: 'STOCK_TRANSFER',
+  REPACK_OUT: 'REPACK_ORDER',
+  REPACK_WASTE: 'REPACK_ORDER',
+};
+
+const BATCH_ISSUE_REF_TYPE: Record<BatchIssueMovementType, StockRefType> = {
+  PURCHASE_RETURN_OUT: 'PURCHASE_RETURN',
   TRANSFER_OUT: 'STOCK_TRANSFER',
   REPACK_OUT: 'REPACK_ORDER',
   REPACK_WASTE: 'REPACK_ORDER',
@@ -239,6 +248,73 @@ export class InventoryService {
       }
 
       return { requestedQty, allocatedQty: requestedQty, allocations };
+    });
+  }
+
+  /**
+   * Issues stock from one specific batch (used by purchase returns, transfers,
+   * and repacking). Locks the batch FOR UPDATE, validates availability with
+   * DecimalMath, and appends a negative ledger row; the batch balance is
+   * updated by the stock movement trigger only.
+   */
+  async issueFromBatch(
+    dto: IssueFromBatchDto,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const item = await this.catalogService.getItem(dto.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(dto.warehouseId, tx.client);
+
+      const requestedQty = await this.toBaseQuantity(
+        dto.itemId,
+        dto.quantity,
+        dto.uomId,
+        tx.client,
+      );
+
+      const batch = await this.inventoryRepository.lockBatchForUpdate(dto.batchId, tx.client);
+      if (batch === null) {
+        throw new EntityNotFoundException('Inventory batch', dto.batchId);
+      }
+      if (batch.warehouseId !== dto.warehouseId || batch.itemId !== dto.itemId) {
+        throw new DomainValidationException('Batch does not belong to the warehouse/item', {
+          batchId: batch.id,
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+        });
+      }
+
+      const available = DecimalMath.of(batch.remainingQty);
+      const requested = DecimalMath.of(requestedQty);
+      if (available.lt(requested)) {
+        throw new InsufficientStockException(available.toString(), requestedQty, {
+          batchId: batch.id,
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+        });
+      }
+
+      return this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+          batchId: batch.id,
+          movementType: dto.movementType,
+          refType: BATCH_ISSUE_REF_TYPE[dto.movementType],
+          refId: dto.refId,
+          qtyChange: DecimalMath.toScaledString(requested.neg(), QUANTITY_SCALE),
+          costSnapshot: batch.unitCost,
+          balanceAfter: DecimalMath.toScaledString(
+            DecimalMath.sub(available, requested),
+            QUANTITY_SCALE,
+          ),
+          createdBy: dto.createdBy,
+          sourceLineId: dto.sourceLineId ?? null,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
     });
   }
 

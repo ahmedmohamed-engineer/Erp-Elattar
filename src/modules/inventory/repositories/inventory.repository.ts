@@ -227,6 +227,19 @@ export class InventoryRepository {
     return row === undefined ? null : mapBatch(row);
   }
 
+  async lockBatchForUpdate(id: string, client: PoolClient): Promise<InventoryBatchRecord | null> {
+    const result = await this.runQuery<InventoryBatchRow>(
+      `SELECT ${BATCH_COLUMNS}
+         FROM inventory_batches
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapBatch(row);
+  }
+
   async listBatches(
     warehouseId: string,
     itemId: string | undefined,

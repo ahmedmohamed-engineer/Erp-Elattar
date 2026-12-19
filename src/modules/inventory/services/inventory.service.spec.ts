@@ -132,6 +132,7 @@ function createRepositoryMock(): Mocked<InventoryRepository> {
     findBatchById: jest.fn(),
     listBatches: jest.fn(),
     lockEligibleBatchesForUpdate: jest.fn(),
+    lockBatchForUpdate: jest.fn(),
     insertBatch: jest.fn(),
     insertStockMovement: jest.fn(),
     findMovementById: jest.fn(),
@@ -379,6 +380,69 @@ describe('InventoryService', () => {
         expect.objectContaining({ qtyChange: '-100.000000' }),
         transactionRunner.client,
       );
+    });
+  });
+
+  describe('issueFromBatch', () => {
+    const dto = {
+      warehouseId,
+      itemId,
+      batchId: batchAId,
+      quantity: '0.05',
+      uomId: kgUomId,
+      movementType: 'PURCHASE_RETURN_OUT' as const,
+      refId: invoiceId,
+      createdBy: userId,
+    };
+
+    it('locks the batch, converts the UoM, and appends a negative ledger row', async () => {
+      catalog.getConversionFactor.mockResolvedValue('1000');
+      repository.lockBatchForUpdate.mockResolvedValue(batchA);
+      repository.insertStockMovement.mockResolvedValue(
+        stockMovement({
+          movementType: 'PURCHASE_RETURN_OUT',
+          refType: 'PURCHASE_RETURN',
+          qtyChange: '-50.000000',
+          balanceAfter: '50.000000',
+        }),
+      );
+
+      await service.issueFromBatch(dto);
+
+      expect(repository.lockBatchForUpdate).toHaveBeenCalledWith(
+        batchAId,
+        transactionRunner.client,
+      );
+      expect(repository.insertStockMovement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: batchAId,
+          movementType: 'PURCHASE_RETURN_OUT',
+          refType: 'PURCHASE_RETURN',
+          qtyChange: '-50.000000',
+          costSnapshot: '5.000000',
+          balanceAfter: '50.000000',
+        }),
+        transactionRunner.client,
+      );
+    });
+
+    it('throws InsufficientStockException when the batch cannot cover the request', async () => {
+      repository.lockBatchForUpdate.mockResolvedValue(batchA);
+
+      await expect(service.issueFromBatch({ ...dto, quantity: '150' })).rejects.toBeInstanceOf(
+        InsufficientStockException,
+      );
+      expect(repository.insertStockMovement).not.toHaveBeenCalled();
+    });
+
+    it('rejects a batch that belongs to another warehouse or item', async () => {
+      repository.lockBatchForUpdate.mockResolvedValue({
+        ...batchA,
+        warehouseId: batchBId,
+      });
+
+      await expect(service.issueFromBatch(dto)).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.insertStockMovement).not.toHaveBeenCalled();
     });
   });
 
