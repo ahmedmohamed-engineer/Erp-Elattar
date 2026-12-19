@@ -24,6 +24,7 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
+    "test:integration": "jest --config ./test/jest-integration.json --runInBand",
     "db:check": "pg_isready -h \"$DATABASE_HOST\" -p \"$DATABASE_PORT\" -U \"$DATABASE_USER\" -d \"$DATABASE_NAME\"",
     "db:migrate": "ts-node src/database/migrate.ts",
     "db:status": "ts-node src/database/migrate.ts status"

@@ -144,6 +144,7 @@ function createCatalogMock(): Mocked<CatalogService> {
   return {
     getItem: jest.fn(),
     getConversionFactor: jest.fn(),
+    getConversionFactorByUom: jest.fn(),
     createCategory: jest.fn(),
     createUom: jest.fn(),
     createItem: jest.fn(),
@@ -174,7 +175,7 @@ describe('InventoryService', () => {
     service = module.get<InventoryService>(InventoryService);
 
     catalog.getItem.mockResolvedValue(item);
-    catalog.getConversionFactor.mockResolvedValue('1');
+    catalog.getConversionFactorByUom.mockResolvedValue('1');
     repository.findWarehouseById.mockResolvedValue(warehouse);
   });
 
@@ -214,7 +215,7 @@ describe('InventoryService', () => {
     };
 
     beforeEach(() => {
-      catalog.getConversionFactor.mockResolvedValue('1000');
+      catalog.getConversionFactorByUom.mockResolvedValue('1000');
       repository.insertBatch.mockResolvedValue(batchA);
       repository.insertStockMovement.mockResolvedValue(
         stockMovement({
@@ -229,7 +230,7 @@ describe('InventoryService', () => {
       await service.recordInbound(dto);
 
       expect(transactionRunner.contexts).toHaveLength(1);
-      expect(catalog.getConversionFactor).toHaveBeenCalledWith(
+      expect(catalog.getConversionFactorByUom).toHaveBeenCalledWith(
         itemId,
         kgUomId,
         transactionRunner.client,
@@ -370,7 +371,7 @@ describe('InventoryService', () => {
     });
 
     it('converts an entered UoM quantity before allocating', async () => {
-      catalog.getConversionFactor.mockResolvedValue('1000');
+      catalog.getConversionFactorByUom.mockResolvedValue('1000');
       repository.lockEligibleBatchesForUpdate.mockResolvedValue([batchA]);
       repository.insertStockMovement.mockResolvedValue(stockMovement({ id: '11' }));
 
@@ -396,7 +397,7 @@ describe('InventoryService', () => {
     };
 
     it('locks the batch, converts the UoM, and appends a negative ledger row', async () => {
-      catalog.getConversionFactor.mockResolvedValue('1000');
+      catalog.getConversionFactorByUom.mockResolvedValue('1000');
       repository.lockBatchForUpdate.mockResolvedValue(batchA);
       repository.insertStockMovement.mockResolvedValue(
         stockMovement({

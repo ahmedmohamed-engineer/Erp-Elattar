@@ -290,7 +290,7 @@ Rules:
 - `balance_after` means the **batch/layer** balance after this row, not the item total. Item/warehouse totals are `SUM` over layers or a separately maintained projection.
 - `movement_type` determines the sign convention; `qty_change` must agree with it.
 - `INSERT` and `SELECT` only. `UPDATE` and `DELETE` are denied by role permissions and triggers.
-- Unique posting guard: `(ref_type, ref_id, source_line_id, movement_type)` where `source_line_id IS NOT NULL`. Reversals are linked with `reverses_movement_id` and must not reuse the original key.
+- Unique posting guard: `(ref_type, ref_id, source_line_id, movement_type, batch_id)` where `source_line_id IS NOT NULL`. Reversals are linked with `reverses_movement_id` and must not reuse the original key.
 - `STOCK_ADJUSTMENT` is reserved for a dedicated auditable adjustment flow; until one exists, do not expose free-form stock adjustments.
 - `ref_type + ref_id` is polymorphic and is validated by trigger against the allowlist in §9.5.
 - Indexes: `(batch_id, created_at DESC)`, `(item_id, warehouse_id, created_at DESC)`, `(ref_type, ref_id)`, `(reverses_movement_id)`.
@@ -1092,7 +1092,7 @@ CREATE INDEX idx_stock_movements_item_warehouse_time
 CREATE INDEX idx_stock_movements_ref
   ON stock_movements (ref_type, ref_id);
 CREATE UNIQUE INDEX uq_stock_movements_source_line
-  ON stock_movements (ref_type, ref_id, source_line_id, movement_type)
+  ON stock_movements (ref_type, ref_id, source_line_id, movement_type, batch_id)
   WHERE source_line_id IS NOT NULL;
 
 CREATE UNIQUE INDEX uq_stock_movements_reversal
