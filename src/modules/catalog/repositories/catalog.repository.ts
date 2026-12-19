@@ -209,6 +209,23 @@ export class CatalogRepository {
     return row === undefined ? null : mapItem(row);
   }
 
+  async findItemUomByItemAndUom(
+    itemId: string,
+    uomId: string,
+    client?: PoolClient,
+  ): Promise<ItemUomRecord | null> {
+    const result = await this.runQuery<ItemUomRow>(
+      `SELECT id, item_id, uom_id, conversion_factor, barcode, retail_price,
+              wholesale_price, is_base, created_at, updated_at
+         FROM item_uoms
+        WHERE item_id = $1 AND uom_id = $2`,
+      [itemId, uomId],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapItemUom(row);
+  }
+
   async insertCategory(input: NewCategory, client?: PoolClient): Promise<CategoryRecord> {
     try {
       const result = await this.runQuery<CategoryRow>(

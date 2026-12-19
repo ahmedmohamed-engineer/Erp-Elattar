@@ -75,3 +75,12 @@ export class DomainValidationException extends DomainException {
     super(message, 'DOMAIN_VALIDATION_ERROR', context);
   }
 }
+
+export class ConcurrentModificationException extends DomainException {
+  constructor(
+    message = 'Concurrent modification detected; retry the operation',
+    context?: DomainErrorContext,
+  ) {
+    super(message, 'CONCURRENT_MODIFICATION', context);
+  }
+}

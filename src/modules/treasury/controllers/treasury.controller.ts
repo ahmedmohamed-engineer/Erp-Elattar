@@ -1,0 +1,110 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
+import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
+import { AllocatePaymentDto } from '../dto/allocate-payment.dto';
+import { CreateExpenseDto } from '../dto/create-expense.dto';
+import { CreateFinancialAccountDto } from '../dto/create-financial-account.dto';
+import { CreatePaymentDto } from '../dto/create-payment.dto';
+import { ListTreasuryTransactionsQueryDto } from '../dto/list-treasury-transactions-query.dto';
+import type {
+  ExpenseRecord,
+  FinancialAccountRecord,
+  PaymentAllocationRecord,
+  PaymentRecord,
+  PostExpenseResult,
+  PostPaymentResult,
+  TreasuryTransactionRecord,
+} from '../treasury.types';
+import { TreasuryService } from '../services/treasury.service';
+
+@Controller('treasury')
+export class TreasuryController {
+  constructor(private readonly treasuryService: TreasuryService) {}
+
+  @Post('accounts')
+  @UseGuards(IdempotencyGuard)
+  async createAccount(
+    @Body() dto: CreateFinancialAccountDto,
+  ): Promise<ApiResponse<FinancialAccountRecord>> {
+    const account: FinancialAccountRecord = await this.treasuryService.createFinancialAccount(dto);
+    return ApiResponseFactory.success<FinancialAccountRecord>(account);
+  }
+
+  @Get('accounts')
+  async listAccounts(): Promise<ApiResponse<FinancialAccountRecord[]>> {
+    const accounts: FinancialAccountRecord[] = await this.treasuryService.listFinancialAccounts();
+    return ApiResponseFactory.success<FinancialAccountRecord[]>(accounts);
+  }
+
+  @Get('accounts/:accountId')
+  async getAccount(
+    @Param('accountId', new ParseUUIDPipe()) accountId: string,
+  ): Promise<ApiResponse<FinancialAccountRecord>> {
+    const account: FinancialAccountRecord =
+      await this.treasuryService.getFinancialAccount(accountId);
+    return ApiResponseFactory.success<FinancialAccountRecord>(account);
+  }
+
+  @Get('transactions')
+  async listTransactions(
+    @Query() query: ListTreasuryTransactionsQueryDto,
+  ): Promise<ApiResponse<TreasuryTransactionRecord[]>> {
+    const transactions: TreasuryTransactionRecord[] =
+      await this.treasuryService.listTreasuryTransactions(query.accountId);
+    return ApiResponseFactory.success<TreasuryTransactionRecord[]>(transactions);
+  }
+
+  @Post('payments')
+  @UseGuards(IdempotencyGuard)
+  async createPayment(@Body() dto: CreatePaymentDto): Promise<ApiResponse<PaymentRecord>> {
+    const payment: PaymentRecord = await this.treasuryService.createPayment(dto);
+    return ApiResponseFactory.success<PaymentRecord>(payment);
+  }
+
+  @Post('payments/:paymentId/allocations')
+  @UseGuards(IdempotencyGuard)
+  async allocatePayment(
+    @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
+    @Body() dto: AllocatePaymentDto,
+  ): Promise<ApiResponse<PaymentAllocationRecord>> {
+    const allocation: PaymentAllocationRecord = await this.treasuryService.allocatePayment(
+      paymentId,
+      dto,
+    );
+    return ApiResponseFactory.success<PaymentAllocationRecord>(allocation);
+  }
+
+  @Post('payments/:paymentId/post')
+  @UseGuards(IdempotencyGuard)
+  async postPayment(
+    @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
+  ): Promise<ApiResponse<PostPaymentResult>> {
+    const result: PostPaymentResult = await this.treasuryService.postPayment(paymentId);
+    return ApiResponseFactory.success<PostPaymentResult>(result);
+  }
+
+  @Post('expenses')
+  @UseGuards(IdempotencyGuard)
+  async createExpense(@Body() dto: CreateExpenseDto): Promise<ApiResponse<ExpenseRecord>> {
+    const expense: ExpenseRecord = await this.treasuryService.createExpense(dto);
+    return ApiResponseFactory.success<ExpenseRecord>(expense);
+  }
+
+  @Post('expenses/:expenseId/post')
+  @UseGuards(IdempotencyGuard)
+  async postExpense(
+    @Param('expenseId', new ParseUUIDPipe()) expenseId: string,
+  ): Promise<ApiResponse<PostExpenseResult>> {
+    const result: PostExpenseResult = await this.treasuryService.postExpense(expenseId);
+    return ApiResponseFactory.success<PostExpenseResult>(result);
+  }
+}
