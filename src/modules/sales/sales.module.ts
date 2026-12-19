@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
 import { TransactionsModule } from '../../common/transactions/transactions.module';
+import { IdempotencyModule } from '../../common/idempotency/idempotency.module';
 import { CatalogModule } from '../catalog/catalog.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { PartiesModule } from '../parties/parties.module';
@@ -9,7 +10,14 @@ import { SalesRepository } from './repositories/sales.repository';
 import { SalesService } from './services/sales.service';
 
 @Module({
-  imports: [DatabaseModule, TransactionsModule, CatalogModule, InventoryModule, PartiesModule],
+  imports: [
+    DatabaseModule,
+    TransactionsModule,
+    IdempotencyModule,
+    CatalogModule,
+    InventoryModule,
+    PartiesModule,
+  ],
   controllers: [SalesController],
   providers: [SalesService, SalesRepository],
   exports: [SalesService],

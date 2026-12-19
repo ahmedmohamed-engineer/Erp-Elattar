@@ -1,17 +1,30 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
+import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
+import { Idempotent } from '../../../common/idempotency/idempotent.decorator';
 import { CreatePurchaseInvoiceDto } from '../dto/create-purchase-invoice.dto';
 import { CreatePurchaseReturnDto } from '../dto/create-purchase-return.dto';
 import type { PurchaseInvoiceWithLines, PurchaseReturnWithLines } from '../procurement.types';
 import { ProcurementService } from '../services/procurement.service';
 
 @Controller('procurement')
+@UseInterceptors(IdempotencyInterceptor)
 export class ProcurementController {
   constructor(private readonly procurementService: ProcurementService) {}
 
   @Post('purchase-invoices')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async createPurchaseInvoice(
     @Body() dto: CreatePurchaseInvoiceDto,
   ): Promise<ApiResponse<PurchaseInvoiceWithLines>> {
@@ -31,6 +44,7 @@ export class ProcurementController {
 
   @Post('purchase-invoices/:invoiceId/post')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async postPurchaseInvoice(
     @Param('invoiceId', new ParseUUIDPipe()) invoiceId: string,
   ): Promise<ApiResponse<PurchaseInvoiceWithLines>> {
@@ -41,6 +55,7 @@ export class ProcurementController {
 
   @Post('purchase-returns')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async createPurchaseReturn(
     @Body() dto: CreatePurchaseReturnDto,
   ): Promise<ApiResponse<PurchaseReturnWithLines>> {
@@ -59,6 +74,7 @@ export class ProcurementController {
 
   @Post('purchase-returns/:returnId/post')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async postPurchaseReturn(
     @Param('returnId', new ParseUUIDPipe()) returnId: string,
   ): Promise<ApiResponse<PurchaseReturnWithLines>> {
