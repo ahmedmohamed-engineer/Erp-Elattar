@@ -14,12 +14,17 @@ export interface DomainConfig {
   decimalScale: number;
 }
 
+export interface AuthConfig {
+  jwtSecret: string | null;
+}
+
 export interface AppConfiguration {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
   apiPrefix: string;
   database: DatabaseConfig;
   domain: DomainConfig;
+  auth: AuthConfig;
 }
 
 export default function configuration(): AppConfiguration {
@@ -40,6 +45,9 @@ export default function configuration(): AppConfiguration {
       defaultCurrency: process.env.DEFAULT_CURRENCY ?? 'EGP',
       decimalPrecision: Number(process.env.DECIMAL_PRECISION ?? 18),
       decimalScale: Number(process.env.DECIMAL_SCALE ?? 6),
+    },
+    auth: {
+      jwtSecret: process.env.JWT_SECRET ?? null,
     },
   };
 }

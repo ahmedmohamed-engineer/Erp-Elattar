@@ -16,4 +16,6 @@ export const environmentValidationSchema = Joi.object({
   DEFAULT_CURRENCY: Joi.string().length(3).uppercase().default('EGP'),
   DECIMAL_PRECISION: Joi.number().integer().min(10).max(38).default(18),
   DECIMAL_SCALE: Joi.number().integer().min(0).max(18).default(6),
+
+  JWT_SECRET: Joi.string().min(1).optional(),
 }).unknown(true);
