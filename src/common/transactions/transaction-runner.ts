@@ -5,11 +5,13 @@ export type IsolationLevel = 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABL
 export interface TransactionOptions {
   isolationLevel?: IsolationLevel;
   readOnly?: boolean;
+  actorId?: string;
 }
 
 export interface TransactionContext {
   readonly id: string;
   readonly client: PoolClient;
+  readonly actorId?: string;
 }
 
 export interface TransactionRunner {
