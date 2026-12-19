@@ -1,17 +1,30 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
+import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
+import { Idempotent } from '../../../common/idempotency/idempotent.decorator';
 import { CreateSalesInvoiceDto } from '../dto/create-sales-invoice.dto';
 import { CreateSalesReturnDto } from '../dto/create-sales-return.dto';
 import type { SalesInvoiceWithLines, SalesReturnWithLines } from '../sales.types';
 import { SalesService } from '../services/sales.service';
 
 @Controller('sales')
+@UseInterceptors(IdempotencyInterceptor)
 export class SalesController {
   constructor(private readonly salesService: SalesService) {}
 
   @Post('invoices')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async createSalesInvoice(
     @Body() dto: CreateSalesInvoiceDto,
   ): Promise<ApiResponse<SalesInvoiceWithLines>> {
@@ -29,6 +42,7 @@ export class SalesController {
 
   @Post('invoices/:invoiceId/post')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async postSalesInvoice(
     @Param('invoiceId', new ParseUUIDPipe()) invoiceId: string,
   ): Promise<ApiResponse<SalesInvoiceWithLines>> {
@@ -38,6 +52,7 @@ export class SalesController {
 
   @Post('returns')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async createSalesReturn(
     @Body() dto: CreateSalesReturnDto,
   ): Promise<ApiResponse<SalesReturnWithLines>> {
@@ -55,6 +70,7 @@ export class SalesController {
 
   @Post('returns/:returnId/post')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async postSalesReturn(
     @Param('returnId', new ParseUUIDPipe()) returnId: string,
   ): Promise<ApiResponse<SalesReturnWithLines>> {
