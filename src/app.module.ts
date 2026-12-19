@@ -1,6 +1,10 @@
-import { Module } from '@nestjs/common';
+import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { AppConfigModule } from './config/config.module';
 import { DatabaseModule } from './database';
+import { ActorContextMiddleware } from './common/auth/actor-context.middleware';
+import { ActorContextModule } from './common/auth/actor-context.module';
+import { ActorGuard } from './common/auth/actor.guard';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
@@ -15,6 +19,7 @@ import { AppController } from './app.controller';
   imports: [
     AppConfigModule,
     DatabaseModule,
+    ActorContextModule,
     CatalogModule,
     InventoryModule,
     RepackingModule,
@@ -25,5 +30,10 @@ import { AppController } from './app.controller';
     AuditModule,
   ],
   controllers: [AppController],
+  providers: [{ provide: APP_GUARD, useClass: ActorGuard }],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(ActorContextMiddleware).forRoutes('*');
+  }
+}

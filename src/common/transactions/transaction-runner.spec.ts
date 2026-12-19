@@ -3,6 +3,7 @@ import type { DatabaseService } from '../../database/database.service';
 import { PostgresTransactionRunner } from './postgres-transaction-runner';
 import type { PoolClient } from 'pg';
 import type { TransactionContext } from './transaction-runner';
+import type { ActorContextService } from '../auth/actor-context.service';
 
 describe('PostgresTransactionRunner', () => {
   let runner: PostgresTransactionRunner;
@@ -38,5 +39,29 @@ describe('PostgresTransactionRunner', () => {
 
     expect(dbService.withTransaction).toHaveBeenCalled();
     expect(result).toBe('success');
+  });
+
+  it('propagates the current actor id into the transaction context', async () => {
+    const actorContextService = {
+      getActorId: () => 'actor-1',
+    } as unknown as ActorContextService;
+    const runnerWithActor = new PostgresTransactionRunner(dbService, actorContextService);
+    const work = jest.fn().mockResolvedValue('ok');
+
+    await runnerWithActor.run(work);
+
+    expect(work).toHaveBeenCalledWith(expect.objectContaining({ actorId: 'actor-1' }));
+  });
+
+  it('prefers an explicitly passed actor id over the ambient actor', async () => {
+    const actorContextService = {
+      getActorId: () => 'actor-1',
+    } as unknown as ActorContextService;
+    const runnerWithActor = new PostgresTransactionRunner(dbService, actorContextService);
+    const work = jest.fn().mockResolvedValue('ok');
+
+    await runnerWithActor.run(work, { actorId: 'actor-2' });
+
+    expect(work).toHaveBeenCalledWith(expect.objectContaining({ actorId: 'actor-2' }));
   });
 });
