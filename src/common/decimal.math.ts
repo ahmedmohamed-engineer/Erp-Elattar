@@ -34,7 +34,11 @@ export class DecimalMath {
     return new Decimal(dividend).dividedBy(denominator);
   }
 
-  static round(value: DecimalInput, scale: number, rounding = Decimal.ROUND_HALF_UP): Decimal {
+  static round(
+    value: DecimalInput,
+    scale: number,
+    rounding: Decimal.Rounding = Decimal.ROUND_HALF_UP,
+  ): Decimal {
     return new Decimal(value).toDecimalPlaces(scale, rounding);
   }
 

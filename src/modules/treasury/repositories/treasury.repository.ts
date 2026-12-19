@@ -1,0 +1,566 @@
+import { Injectable } from '@nestjs/common';
+import type { PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { DatabaseService } from '../../../database/database.service';
+import {
+  ConcurrentModificationException,
+  DomainValidationException,
+  DuplicateResourceException,
+  ImmutableDocumentException,
+  InvalidReferenceException,
+} from '../../../common/exceptions/domain-exceptions';
+import type {
+  DocumentStatus,
+  ExpenseRecord,
+  FinancialAccountRecord,
+  FinancialAccountType,
+  PaymentAllocationRecord,
+  PaymentDirection,
+  PaymentInvoiceType,
+  PaymentRecord,
+  TreasuryRefType,
+  TreasuryTransactionRecord,
+  TreasuryTxnType,
+} from '../treasury.types';
+
+export interface NewFinancialAccount {
+  code: string;
+  nameAr: string;
+  type: FinancialAccountType;
+}
+
+export interface NewPayment {
+  direction: PaymentDirection;
+  partyId: string | null;
+  accountId: string;
+  amount: string;
+  paymentDate: string;
+  createdBy: string;
+  notes: string | null;
+}
+
+export interface NewPaymentAllocation {
+  paymentId: string;
+  invoiceType: PaymentInvoiceType;
+  invoiceId: string;
+  allocatedAmount: string;
+}
+
+export interface NewExpense {
+  accountId: string;
+  category: string;
+  amount: string;
+  expenseDate: string;
+  createdBy: string;
+  notes: string | null;
+}
+
+export interface NewTreasuryTransaction {
+  accountId: string;
+  txnType: TreasuryTxnType;
+  amountSigned: string;
+  balanceAfter: string;
+  refType: TreasuryRefType;
+  refId: string | null;
+  createdBy: string;
+  sourceLineId: string | null;
+  reversesTransactionId: string | null;
+}
+
+interface FinancialAccountRow extends QueryResultRow {
+  id: string;
+  code: string;
+  name_ar: string;
+  type: FinancialAccountType;
+  currency: string;
+  current_balance: string;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface PaymentRow extends QueryResultRow {
+  id: string;
+  doc_no: string;
+  direction: PaymentDirection;
+  party_id: string | null;
+  account_id: string;
+  amount: string;
+  payment_date: Date | string;
+  status: DocumentStatus;
+  created_by: string;
+  posted_at: Date | null;
+  notes: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface PaymentAllocationRow extends QueryResultRow {
+  id: string;
+  payment_id: string;
+  invoice_type: PaymentInvoiceType;
+  invoice_id: string;
+  allocated_amount: string;
+  created_at: Date;
+}
+
+interface ExpenseRow extends QueryResultRow {
+  id: string;
+  doc_no: string;
+  account_id: string;
+  category: string;
+  amount: string;
+  expense_date: Date | string;
+  status: DocumentStatus;
+  created_by: string;
+  posted_at: Date | null;
+  notes: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface TreasuryTransactionRow extends QueryResultRow {
+  id: string;
+  account_id: string;
+  txn_type: TreasuryTxnType;
+  amount_signed: string;
+  balance_after: string;
+  ref_type: TreasuryRefType;
+  ref_id: string | null;
+  created_by: string;
+  source_line_id: string | null;
+  reverses_transaction_id: string | null;
+  created_at: Date;
+}
+
+interface PostgresError {
+  code: string;
+  constraint?: string;
+  detail?: string;
+}
+
+function isPostgresError(error: unknown): error is PostgresError {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+  return typeof error.code === 'string';
+}
+
+function toIsoDate(value: Date | string): string {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : value;
+}
+
+const ACCOUNT_COLUMNS = `id, code, name_ar, type, currency, current_balance,
+       is_active, created_at, updated_at`;
+
+const PAYMENT_COLUMNS = `id, doc_no, direction, party_id, account_id, amount, payment_date,
+       status, created_by, posted_at, notes, created_at, updated_at`;
+
+const EXPENSE_COLUMNS = `id, doc_no, account_id, category, amount, expense_date,
+       status, created_by, posted_at, notes, created_at, updated_at`;
+
+const TREASURY_TXN_COLUMNS = `id::text AS id, account_id, txn_type, amount_signed, balance_after,
+       ref_type, ref_id, created_by, source_line_id,
+       reverses_transaction_id::text AS reverses_transaction_id, created_at`;
+
+function mapAccount(row: FinancialAccountRow): FinancialAccountRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    nameAr: row.name_ar,
+    type: row.type,
+    currency: row.currency,
+    currentBalance: row.current_balance,
+    isActive: row.is_active,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapPayment(row: PaymentRow): PaymentRecord {
+  return {
+    id: row.id,
+    docNo: row.doc_no,
+    direction: row.direction,
+    partyId: row.party_id,
+    accountId: row.account_id,
+    amount: row.amount,
+    paymentDate: toIsoDate(row.payment_date),
+    status: row.status,
+    createdBy: row.created_by,
+    postedAt: row.posted_at,
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAllocation(row: PaymentAllocationRow): PaymentAllocationRecord {
+  return {
+    id: row.id,
+    paymentId: row.payment_id,
+    invoiceType: row.invoice_type,
+    invoiceId: row.invoice_id,
+    allocatedAmount: row.allocated_amount,
+    createdAt: row.created_at,
+  };
+}
+
+function mapExpense(row: ExpenseRow): ExpenseRecord {
+  return {
+    id: row.id,
+    docNo: row.doc_no,
+    accountId: row.account_id,
+    category: row.category,
+    amount: row.amount,
+    expenseDate: toIsoDate(row.expense_date),
+    status: row.status,
+    createdBy: row.created_by,
+    postedAt: row.posted_at,
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapTreasuryTransaction(row: TreasuryTransactionRow): TreasuryTransactionRecord {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    txnType: row.txn_type,
+    amountSigned: row.amount_signed,
+    balanceAfter: row.balance_after,
+    refType: row.ref_type,
+    refId: row.ref_id,
+    createdBy: row.created_by,
+    sourceLineId: row.source_line_id,
+    reversesTransactionId: row.reverses_transaction_id,
+    createdAt: row.created_at,
+  };
+}
+
+@Injectable()
+export class TreasuryRepository {
+  constructor(private readonly databaseService: DatabaseService) {}
+
+  async findAccountById(id: string, client?: PoolClient): Promise<FinancialAccountRecord | null> {
+    const result = await this.runQuery<FinancialAccountRow>(
+      `SELECT ${ACCOUNT_COLUMNS} FROM financial_accounts WHERE id = $1`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapAccount(row);
+  }
+
+  async listAccounts(client?: PoolClient): Promise<FinancialAccountRecord[]> {
+    const result = await this.runQuery<FinancialAccountRow>(
+      `SELECT ${ACCOUNT_COLUMNS} FROM financial_accounts ORDER BY code`,
+      [],
+      client,
+    );
+    return result.rows.map(mapAccount);
+  }
+
+  async insertAccount(
+    input: NewFinancialAccount,
+    client?: PoolClient,
+  ): Promise<FinancialAccountRecord> {
+    try {
+      const result = await this.runQuery<FinancialAccountRow>(
+        `INSERT INTO financial_accounts (code, name_ar, type)
+         VALUES ($1, $2, $3)
+         RETURNING ${ACCOUNT_COLUMNS}`,
+        [input.code, input.nameAr, input.type],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('financial_accounts INSERT returned no row');
+      }
+      return mapAccount(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Financial account');
+    }
+  }
+
+  async lockAccountForUpdate(
+    id: string,
+    client: PoolClient,
+  ): Promise<FinancialAccountRecord | null> {
+    const result = await this.runQuery<FinancialAccountRow>(
+      `SELECT ${ACCOUNT_COLUMNS} FROM financial_accounts WHERE id = $1 FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapAccount(row);
+  }
+
+  async findPaymentById(id: string, client?: PoolClient): Promise<PaymentRecord | null> {
+    const result = await this.runQuery<PaymentRow>(
+      `SELECT ${PAYMENT_COLUMNS} FROM payments WHERE id = $1`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapPayment(row);
+  }
+
+  async lockPaymentForUpdate(id: string, client: PoolClient): Promise<PaymentRecord | null> {
+    const result = await this.runQuery<PaymentRow>(
+      `SELECT ${PAYMENT_COLUMNS} FROM payments WHERE id = $1 FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapPayment(row);
+  }
+
+  async insertPayment(input: NewPayment, client?: PoolClient): Promise<PaymentRecord> {
+    try {
+      const result = await this.runQuery<PaymentRow>(
+        `INSERT INTO payments (direction, party_id, account_id, amount, payment_date, created_by, notes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING ${PAYMENT_COLUMNS}`,
+        [
+          input.direction,
+          input.partyId,
+          input.accountId,
+          input.amount,
+          input.paymentDate,
+          input.createdBy,
+          input.notes,
+        ],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('payments INSERT returned no row');
+      }
+      return mapPayment(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Payment');
+    }
+  }
+
+  async markPaymentPosted(id: string, client: PoolClient): Promise<PaymentRecord> {
+    try {
+      const result = await this.runQuery<PaymentRow>(
+        `UPDATE payments
+            SET status = 'POSTED', posted_at = now()
+          WHERE id = $1 AND status = 'DRAFT'
+          RETURNING ${PAYMENT_COLUMNS}`,
+        [id],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new DomainValidationException('Payment is not in DRAFT status', { paymentId: id });
+      }
+      return mapPayment(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Payment');
+    }
+  }
+
+  async insertPaymentAllocation(
+    input: NewPaymentAllocation,
+    client?: PoolClient,
+  ): Promise<PaymentAllocationRecord> {
+    try {
+      const result = await this.runQuery<PaymentAllocationRow>(
+        `INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, allocated_amount)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, payment_id, invoice_type, invoice_id, allocated_amount, created_at`,
+        [input.paymentId, input.invoiceType, input.invoiceId, input.allocatedAmount],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('payment_allocations INSERT returned no row');
+      }
+      return mapAllocation(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Payment allocation');
+    }
+  }
+
+  async listAllocationsByPaymentId(
+    paymentId: string,
+    client?: PoolClient,
+  ): Promise<PaymentAllocationRecord[]> {
+    const result = await this.runQuery<PaymentAllocationRow>(
+      `SELECT id, payment_id, invoice_type, invoice_id, allocated_amount, created_at
+         FROM payment_allocations
+        WHERE payment_id = $1
+        ORDER BY created_at, id`,
+      [paymentId],
+      client,
+    );
+    return result.rows.map(mapAllocation);
+  }
+
+  async findExpenseById(id: string, client?: PoolClient): Promise<ExpenseRecord | null> {
+    const result = await this.runQuery<ExpenseRow>(
+      `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = $1`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapExpense(row);
+  }
+
+  async lockExpenseForUpdate(id: string, client: PoolClient): Promise<ExpenseRecord | null> {
+    const result = await this.runQuery<ExpenseRow>(
+      `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = $1 FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapExpense(row);
+  }
+
+  async insertExpense(input: NewExpense, client?: PoolClient): Promise<ExpenseRecord> {
+    try {
+      const result = await this.runQuery<ExpenseRow>(
+        `INSERT INTO expenses (account_id, category, amount, expense_date, created_by, notes)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING ${EXPENSE_COLUMNS}`,
+        [
+          input.accountId,
+          input.category,
+          input.amount,
+          input.expenseDate,
+          input.createdBy,
+          input.notes,
+        ],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('expenses INSERT returned no row');
+      }
+      return mapExpense(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Expense');
+    }
+  }
+
+  async markExpensePosted(id: string, client: PoolClient): Promise<ExpenseRecord> {
+    try {
+      const result = await this.runQuery<ExpenseRow>(
+        `UPDATE expenses
+            SET status = 'POSTED', posted_at = now()
+          WHERE id = $1 AND status = 'DRAFT'
+          RETURNING ${EXPENSE_COLUMNS}`,
+        [id],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new DomainValidationException('Expense is not in DRAFT status', { expenseId: id });
+      }
+      return mapExpense(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Expense');
+    }
+  }
+
+  async insertTreasuryTransaction(
+    input: NewTreasuryTransaction,
+    client: PoolClient,
+  ): Promise<TreasuryTransactionRecord> {
+    try {
+      const result = await this.runQuery<TreasuryTransactionRow>(
+        `INSERT INTO treasury_transactions
+           (account_id, txn_type, amount_signed, balance_after, ref_type, ref_id,
+            created_by, source_line_id, reverses_transaction_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING ${TREASURY_TXN_COLUMNS}`,
+        [
+          input.accountId,
+          input.txnType,
+          input.amountSigned,
+          input.balanceAfter,
+          input.refType,
+          input.refId,
+          input.createdBy,
+          input.sourceLineId,
+          input.reversesTransactionId,
+        ],
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('treasury_transactions INSERT returned no row');
+      }
+      return mapTreasuryTransaction(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Treasury transaction');
+    }
+  }
+
+  async listTreasuryTransactions(
+    accountId: string | undefined,
+    client?: PoolClient,
+  ): Promise<TreasuryTransactionRecord[]> {
+    const result = await this.runQuery<TreasuryTransactionRow>(
+      `SELECT ${TREASURY_TXN_COLUMNS}
+         FROM treasury_transactions
+        WHERE ($1::uuid IS NULL OR account_id = $1)
+        ORDER BY created_at DESC, id DESC`,
+      [accountId ?? null],
+      client,
+    );
+    return result.rows.map(mapTreasuryTransaction);
+  }
+
+  private runQuery<T extends QueryResultRow>(
+    text: string,
+    values: readonly unknown[],
+    client?: PoolClient,
+  ): Promise<QueryResult<T>> {
+    return client === undefined
+      ? this.databaseService.query<T>(text, [...values])
+      : client.query<T>(text, [...values]);
+  }
+
+  private rethrowMapped(error: unknown, resource: string): never {
+    if (isPostgresError(error)) {
+      switch (error.code) {
+        case '23505':
+          throw new DuplicateResourceException(
+            resource,
+            error.constraint ?? 'unique constraint',
+            error.detail ?? 'duplicate value',
+          );
+        case '23503':
+          throw new InvalidReferenceException(`${resource}: referenced record does not exist`, {
+            constraint: error.constraint,
+          });
+        case '23514':
+          throw new DomainValidationException(`${resource}: database check constraint violated`, {
+            constraint: error.constraint,
+            detail: error.detail,
+          });
+        case '55000':
+          throw new ImmutableDocumentException(`${resource} row cannot be mutated`, {
+            constraint: error.constraint,
+            detail: error.detail,
+          });
+        case '0A000':
+          throw new DomainValidationException(`${resource}: operation is reserved or unsupported`, {
+            detail: error.detail,
+          });
+        case '40001':
+        case '40P01':
+          throw new ConcurrentModificationException(`${resource}: retry the transaction`, {
+            sqlState: error.code,
+          });
+        default:
+          break;
+      }
+    }
+    throw error;
+  }
+}

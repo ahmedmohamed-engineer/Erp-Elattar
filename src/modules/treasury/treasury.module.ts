@@ -1,4 +1,17 @@
 import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../../database/database.module';
+import { TransactionsModule } from '../../common/transactions/transactions.module';
+import { PartiesModule } from '../parties/parties.module';
+import { ProcurementModule } from '../procurement/procurement.module';
+import { SalesModule } from '../sales/sales.module';
+import { TreasuryController } from './controllers/treasury.controller';
+import { TreasuryRepository } from './repositories/treasury.repository';
+import { TreasuryService } from './services/treasury.service';
 
-@Module({})
+@Module({
+  imports: [DatabaseModule, TransactionsModule, PartiesModule, ProcurementModule, SalesModule],
+  controllers: [TreasuryController],
+  providers: [TreasuryService, TreasuryRepository],
+  exports: [TreasuryService],
+})
 export class TreasuryModule {}

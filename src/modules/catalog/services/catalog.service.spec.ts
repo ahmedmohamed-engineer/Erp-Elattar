@@ -100,6 +100,7 @@ function createRepositoryMock(): Mocked<CatalogRepository> {
     findCategoryById: jest.fn(),
     findUomById: jest.fn(),
     findItemById: jest.fn(),
+    findItemUomByItemAndUom: jest.fn(),
     insertCategory: jest.fn(),
     insertUom: jest.fn(),
     insertItem: jest.fn(),
