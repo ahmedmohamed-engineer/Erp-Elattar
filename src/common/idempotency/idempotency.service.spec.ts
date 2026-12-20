@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { DuplicateResourceException } from '../exceptions/domain-exceptions';
-import { IdempotencyService } from './idempotency.service';
+import { IN_PROGRESS_LEASE_MS, IdempotencyService } from './idempotency.service';
 
 function createClient(): { client: PoolClient; query: jest.Mock } {
   const query = jest.fn();
@@ -24,6 +24,7 @@ describe('IdempotencyService', () => {
           resource_type: null,
           resource_id: null,
           response_body: null,
+          created_at: new Date(),
         },
       ],
     });
@@ -52,6 +53,7 @@ describe('IdempotencyService', () => {
           resource_type: 'payment',
           resource_id: 'payment-1',
           response_body: { paymentId: 'payment-1' },
+          created_at: new Date(),
         },
       ],
     });
@@ -79,6 +81,7 @@ describe('IdempotencyService', () => {
           resource_type: null,
           resource_id: null,
           response_body: null,
+          created_at: new Date(),
         },
       ],
     });
@@ -86,6 +89,110 @@ describe('IdempotencyService', () => {
     await expect(service.claim(scope, key, requestHash, client)).rejects.toBeInstanceOf(
       DuplicateResourceException,
     );
+  });
+
+  it('keeps a fresh IN_PROGRESS claim locked', async () => {
+    const { client, query } = createClient();
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'idem-1',
+          status: 'IN_PROGRESS',
+          request_hash: requestHash,
+          resource_type: null,
+          resource_id: null,
+          response_body: null,
+          created_at: new Date(),
+        },
+      ],
+    });
+
+    const claim = await service.claim(scope, key, requestHash, client);
+
+    expect(claim.claimed).toBe(false);
+    expect(claim.status).toBe('IN_PROGRESS');
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it('reclaims an expired IN_PROGRESS lease atomically', async () => {
+    const { client, query } = createClient();
+    const stale = new Date(Date.now() - IN_PROGRESS_LEASE_MS - 1000);
+    query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'idem-1',
+            status: 'IN_PROGRESS',
+            request_hash: requestHash,
+            resource_type: null,
+            resource_id: null,
+            response_body: null,
+            created_at: stale,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'idem-1',
+            status: 'IN_PROGRESS',
+            request_hash: requestHash,
+            resource_type: null,
+            resource_id: null,
+            response_body: null,
+            created_at: new Date(),
+          },
+        ],
+      });
+
+    const claim = await service.claim(scope, key, requestHash, client);
+
+    expect(claim.claimed).toBe(true);
+    expect(claim.status).toBe('IN_PROGRESS');
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenNthCalledWith(
+      3,
+      expect.stringContaining("SET status = 'IN_PROGRESS'"),
+      [expect.any(String)],
+    );
+  });
+
+  it('allows a legacy FAILED key with the same request hash to be retried', async () => {
+    const { client, query } = createClient();
+    query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'idem-1',
+            status: 'FAILED',
+            request_hash: requestHash,
+            resource_type: null,
+            resource_id: null,
+            response_body: null,
+            created_at: new Date(),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'idem-1',
+            status: 'IN_PROGRESS',
+            request_hash: requestHash,
+            resource_type: null,
+            resource_id: null,
+            response_body: null,
+            created_at: new Date(),
+          },
+        ],
+      });
+
+    const claim = await service.claim(scope, key, requestHash, client);
+
+    expect(claim.claimed).toBe(true);
+    expect(query).toHaveBeenCalledTimes(3);
   });
 
   it('completes a claim with the result payload', async () => {

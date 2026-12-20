@@ -59,6 +59,7 @@ export class RecordInboundMovementDto {
   @IsUUID()
   sourceLineId?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 }

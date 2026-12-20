@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable, Optional } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { DatabaseService } from '../../database/database.service';
@@ -11,6 +12,8 @@ import {
 
 @Injectable()
 export class PostgresTransactionRunner implements TransactionRunner {
+  private readonly activeTransaction = new AsyncLocalStorage<TransactionContext>();
+
   constructor(
     private readonly databaseService: DatabaseService,
     @Optional() private readonly actorContextService?: ActorContextService,
@@ -20,6 +23,11 @@ export class PostgresTransactionRunner implements TransactionRunner {
     work: (tx: TransactionContext) => Promise<T>,
     options: TransactionOptions = {},
   ): Promise<T> {
+    const active = this.activeTransaction.getStore();
+    if (active !== undefined) {
+      return work(active);
+    }
+
     const actorId = options.actorId ?? this.actorContextService?.getActorId();
     return this.databaseService.withTransaction(async (client: PoolClient) => {
       const context: TransactionContext = {
@@ -27,7 +35,7 @@ export class PostgresTransactionRunner implements TransactionRunner {
         client,
         actorId,
       };
-      return work(context);
+      return this.activeTransaction.run(context, () => work(context));
     }, options);
   }
 }

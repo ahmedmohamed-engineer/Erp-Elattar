@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
 import request from 'supertest';
+import { computeRequestHash } from '../../src/common/idempotency/request-hash';
 import { DatabaseService } from '../../src/database/database.service';
 import { requireRow, seedActor, seedFinancialAccount, type SeededActor } from '../db/fixtures';
 import { createIntegrationDatabase, type IntegrationDatabase } from '../db/harness';
@@ -77,7 +78,7 @@ describe('Idempotency and concurrency (integration)', () => {
     };
   }
 
-  it('allows only one concurrent request for the same key and replays the completed response', async () => {
+  it('serializes concurrent requests for the same key and replays the completed response', async () => {
     const server = app.getHttpServer() as Server;
     const body = paymentBody();
     const key = 'concurrent-payment-key';
@@ -95,24 +96,24 @@ describe('Idempotency and concurrency (integration)', () => {
         .then((response) => response);
 
       await waitForBlockedPaymentInsert(db);
-
-      const second = await request(server)
+      const secondPromise = request(server)
         .post(PAYMENTS_PATH)
         .set('x-actor-id', actor.userId)
         .set('idempotency-key', key)
-        .send(body);
-      expect(second.status).toBe(409);
-      expect(responseMessage(second)).toContain('already in progress');
+        .send(body)
+        .then((response) => response);
 
       await locker.query('ROLLBACK');
 
-      const first = await firstPromise;
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
       expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
       expect(first.body).toMatchObject({
         success: true,
         error: null,
         data: { amount: '25.0000', status: 'DRAFT' },
       });
+      expect(second.body).toEqual(first.body);
 
       const replay = await request(server)
         .post(PAYMENTS_PATH)
@@ -169,7 +170,7 @@ describe('Idempotency and concurrency (integration)', () => {
     expect(requireRow(paymentCount.rows, 'payment count').count).toBe(1);
   });
 
-  it('records a failed handler as FAILED, blocks same-key retry, and allows a new key to execute', async () => {
+  it('rolls back failed requests and allows the same key to be retried', async () => {
     const server = app.getHttpServer() as Server;
     const missingPaymentId = randomUUID();
     const path = `${PAYMENTS_PATH}/${missingPaymentId}/post`;
@@ -191,30 +192,74 @@ describe('Idempotency and concurrency (integration)', () => {
       .set('x-actor-id', actor.userId)
       .set('idempotency-key', key)
       .send({});
-    expect(sameKeyRetry.status).toBe(409);
-    expect(responseMessage(sameKeyRetry)).toContain('failed');
-
-    const newKeyRetry = await request(server)
-      .post(path)
-      .set('x-actor-id', actor.userId)
-      .set('idempotency-key', 'failed-payment-key-2')
-      .send({});
-    expect(newKeyRetry.status).toBe(404);
-    expect(newKeyRetry.body).toMatchObject({
+    expect(sameKeyRetry.status).toBe(404);
+    expect(sameKeyRetry.body).toMatchObject({
       success: false,
-      error: { code: 'ENTITY_NOT_FOUND' },
+      data: null,
+      error: {
+        code: 'ENTITY_NOT_FOUND',
+        message: `Payment not found: ${missingPaymentId}`,
+      },
     });
 
     const rows = await db.query<IdempotencyRow>(
       `SELECT key, status, scope
          FROM idempotency_keys
-        WHERE scope = 'TreasuryController.postPayment'
-        ORDER BY key`,
+        WHERE scope = 'TreasuryController.postPayment'`,
     );
-    expect(rows.rows).toEqual([
-      { key: 'failed-payment-key', status: 'FAILED', scope: 'TreasuryController.postPayment' },
-      { key: 'failed-payment-key-2', status: 'FAILED', scope: 'TreasuryController.postPayment' },
-    ]);
+    expect(rows.rows).toEqual([]);
+  });
+
+  it('rejects a fresh IN_PROGRESS lease and reclaims a stale one', async () => {
+    const server = app.getHttpServer() as Server;
+    const body = paymentBody('40');
+    const key = 'lease-test-key';
+    const hash = computeRequestHash({ method: 'POST', path: PAYMENTS_PATH, body });
+    const scope = 'TreasuryController.createPayment';
+
+    await db.query(
+      `INSERT INTO idempotency_keys (scope, key, request_hash, status)
+       VALUES ($1, $2, $3, 'IN_PROGRESS')`,
+      [scope, key, hash],
+    );
+
+    const fresh = await request(server)
+      .post(PAYMENTS_PATH)
+      .set('x-actor-id', actor.userId)
+      .set('idempotency-key', key)
+      .send(body);
+    expect(fresh.status).toBe(409);
+    expect(responseMessage(fresh)).toContain('already in progress');
+
+    await db.query(
+      `UPDATE idempotency_keys
+          SET created_at = now() - interval '10 minutes'
+        WHERE scope = $1 AND key = $2`,
+      [scope, key],
+    );
+
+    const reclaimed = await request(server)
+      .post(PAYMENTS_PATH)
+      .set('x-actor-id', actor.userId)
+      .set('idempotency-key', key)
+      .send(body);
+    expect(reclaimed.status).toBe(201);
+    expect(reclaimed.body).toMatchObject({
+      success: true,
+      data: { amount: '40.0000', status: 'DRAFT' },
+    });
+
+    const paymentCount = await db.query<CountRow>('SELECT count(*)::int AS count FROM payments');
+    expect(requireRow(paymentCount.rows, 'payment count').count).toBe(1);
+    const keyRow = await db.query<IdempotencyRow>(
+      `SELECT key, status, scope FROM idempotency_keys WHERE scope = $1 AND key = $2`,
+      [scope, key],
+    );
+    expect(requireRow(keyRow.rows, 'idempotency key')).toEqual({
+      key,
+      status: 'COMPLETED',
+      scope,
+    });
   });
 
   it('rejects idempotent routes without an idempotency key', async () => {

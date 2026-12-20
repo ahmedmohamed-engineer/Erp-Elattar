@@ -1,6 +1,33 @@
-export type AuditEntityType = 'payment' | 'expense' | 'stock_adjustment';
+export type AuditEntityType =
+  | 'payment'
+  | 'payment_allocation'
+  | 'expense'
+  | 'purchase_invoice'
+  | 'purchase_return'
+  | 'sales_invoice'
+  | 'sales_return'
+  | 'stock_movement'
+  | 'stock_adjustment';
 
-export type AuditAction = 'PAYMENT_REVERSAL' | 'EXPENSE_REVERSAL' | 'STOCK_ADJUSTMENT';
+export type AuditAction =
+  | 'PAYMENT_CREATED'
+  | 'PAYMENT_ALLOCATED'
+  | 'PAYMENT_POSTED'
+  | 'PAYMENT_REVERSAL'
+  | 'EXPENSE_CREATED'
+  | 'EXPENSE_POSTED'
+  | 'EXPENSE_REVERSAL'
+  | 'PURCHASE_INVOICE_CREATED'
+  | 'PURCHASE_INVOICE_POSTED'
+  | 'PURCHASE_RETURN_CREATED'
+  | 'PURCHASE_RETURN_POSTED'
+  | 'SALES_INVOICE_CREATED'
+  | 'SALES_INVOICE_POSTED'
+  | 'SALES_RETURN_CREATED'
+  | 'SALES_RETURN_POSTED'
+  | 'STOCK_MOVEMENT_CREATED'
+  | 'STOCK_MOVEMENT_REVERSED'
+  | 'STOCK_ADJUSTMENT';
 
 export interface NewAuditLog {
   entityType: AuditEntityType;

@@ -211,6 +211,7 @@ describe('HTTP flows (integration)', () => {
 
   it('runs the catalog, purchasing, sales, and treasury flow over HTTP', async () => {
     const auth = { 'x-actor-id': actor.userId, 'x-actor-roles': 'admin' };
+    const impostor = await seedActor(db, { roleCode: 'cashier', username: 'impostor' });
 
     const category = await request(server())
       .post('/api/v1/catalog/categories')
@@ -282,7 +283,7 @@ describe('HTTP flows (integration)', () => {
         supplierId,
         warehouseId,
         invoiceDate: '2026-01-10',
-        createdBy: actor.userId,
+        createdBy: impostor.userId,
         lines: [
           {
             itemId,
@@ -296,7 +297,7 @@ describe('HTTP flows (integration)', () => {
     expect(purchaseInvoice.body).toMatchObject({
       success: true,
       data: {
-        invoice: { status: 'DRAFT', totalAmount: '20.0000' },
+        invoice: { status: 'DRAFT', totalAmount: '20.0000', createdBy: actor.userId },
         lines: [{ baseQty: '2.000000', effectiveBaseCost: '10.000000' }],
       },
       error: null,
@@ -337,7 +338,6 @@ describe('HTTP flows (integration)', () => {
         warehouseId,
         saleChannel: 'RETAIL',
         invoiceDate: '2026-01-20',
-        createdBy: actor.userId,
         lines: [
           {
             itemId,
@@ -351,7 +351,7 @@ describe('HTTP flows (integration)', () => {
     expect(salesInvoice.body).toMatchObject({
       success: true,
       data: {
-        invoice: { status: 'DRAFT', totalAmount: '15.0000' },
+        invoice: { status: 'DRAFT', totalAmount: '15.0000', createdBy: actor.userId },
         lines: [{ baseQty: '1.000000', lineTotal: '15.0000' }],
       },
       error: null,
@@ -466,5 +466,35 @@ describe('HTTP flows (integration)', () => {
       .set('idempotency-key', 'flow-payment-post')
       .expect(201);
     expect(replay.body).toEqual(postedPayment.body);
+
+    const audits = await db.query<{ action: string; user_id: string } & QueryResultRow>(
+      `SELECT action, user_id
+         FROM audit_logs
+        WHERE action IN (
+          'PURCHASE_INVOICE_CREATED',
+          'PURCHASE_INVOICE_POSTED',
+          'SALES_INVOICE_CREATED',
+          'SALES_INVOICE_POSTED',
+          'STOCK_MOVEMENT_CREATED',
+          'PAYMENT_CREATED',
+          'PAYMENT_ALLOCATED',
+          'PAYMENT_POSTED'
+        )
+        ORDER BY action`,
+    );
+    const actions = new Set(audits.rows.map((row) => row.action));
+    expect(actions).toEqual(
+      new Set([
+        'PURCHASE_INVOICE_CREATED',
+        'PURCHASE_INVOICE_POSTED',
+        'SALES_INVOICE_CREATED',
+        'SALES_INVOICE_POSTED',
+        'STOCK_MOVEMENT_CREATED',
+        'PAYMENT_CREATED',
+        'PAYMENT_ALLOCATED',
+        'PAYMENT_POSTED',
+      ]),
+    );
+    expect(audits.rows.every((row) => row.user_id === actor.userId)).toBe(true);
   });
 });

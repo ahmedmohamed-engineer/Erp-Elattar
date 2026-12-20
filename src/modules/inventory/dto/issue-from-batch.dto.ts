@@ -36,6 +36,7 @@ export class IssueFromBatchDto {
   @IsUUID()
   sourceLineId?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 }

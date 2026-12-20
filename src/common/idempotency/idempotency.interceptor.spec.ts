@@ -18,8 +18,6 @@ import { IdempotencyInterceptor } from './idempotency.interceptor';
 import type { IdempotencyClaim, IdempotencyService } from './idempotency.service';
 import { computeRequestHash } from './request-hash';
 
-type Mocked<T> = { [K in keyof T]: jest.Mock };
-
 class FakeTransactionRunner implements TransactionRunner {
   readonly client = { query: jest.fn() } as unknown as PoolClient;
   readonly contexts: TransactionContext[] = [];
@@ -74,7 +72,7 @@ function claimResult(overrides: Partial<IdempotencyClaim> = {}): IdempotencyClai
 
 describe('IdempotencyInterceptor', () => {
   let interceptor: IdempotencyInterceptor;
-  let idempotencyService: Mocked<IdempotencyService>;
+  let idempotencyService: { claim: jest.Mock; complete: jest.Mock; fail: jest.Mock };
   let reflector: { getAllAndOverride: jest.Mock };
   let transactionRunner: FakeTransactionRunner;
 
@@ -84,7 +82,7 @@ describe('IdempotencyInterceptor', () => {
     reflector = { getAllAndOverride: jest.fn().mockReturnValue(true) };
     interceptor = new IdempotencyInterceptor(
       transactionRunner,
-      idempotencyService,
+      idempotencyService as unknown as IdempotencyService,
       reflector as unknown as Reflector,
     );
     idempotencyService.claim.mockResolvedValue(claimResult());
@@ -203,17 +201,17 @@ describe('IdempotencyInterceptor', () => {
     expect(idempotencyService.fail).not.toHaveBeenCalled();
   });
 
-  it('marks the claim failed and propagates handler errors without caching', async () => {
+  it('propagates handler errors without completing or persisting a failed claim', async () => {
     const handlerError = new Error('posting failed');
     const next = {
       handle: jest.fn(() => throwError(() => handlerError) as Observable<unknown>),
     } as unknown as CallHandler<unknown>;
 
-    const observable = await interceptor.intercept(createContext(createRequest()), next);
-
-    await expect(lastValueFrom(observable)).rejects.toBe(handlerError);
-    expect(idempotencyService.fail).toHaveBeenCalledWith('idem-1', transactionRunner.client);
+    await expect(interceptor.intercept(createContext(createRequest()), next)).rejects.toBe(
+      handlerError,
+    );
     expect(idempotencyService.complete).not.toHaveBeenCalled();
+    expect(idempotencyService.fail).not.toHaveBeenCalled();
   });
 });
 

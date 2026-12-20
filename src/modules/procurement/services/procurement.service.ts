@@ -4,6 +4,7 @@ import {
   DomainValidationException,
   EntityNotFoundException,
 } from '../../../common/exceptions/domain-exceptions';
+import { resolveActorId } from '../../../common/transactions/actor';
 import {
   TRANSACTION_RUNNER,
   type TransactionContext,
@@ -12,6 +13,7 @@ import {
 import { UomConversionService } from '../../../common/uom/uom-conversion.service';
 import { CatalogService } from '../../catalog/services/catalog.service';
 import { InventoryService } from '../../inventory/services/inventory.service';
+import { AuditService } from '../../audit/services/audit.service';
 import { PartiesService } from '../../parties/services/parties.service';
 import type { CreatePurchaseInvoiceDto } from '../dto/create-purchase-invoice.dto';
 import type { CreatePurchaseReturnDto } from '../dto/create-purchase-return.dto';
@@ -75,10 +77,12 @@ export class ProcurementService {
     private readonly inventoryService: InventoryService,
     private readonly partiesService: PartiesService,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
+    private readonly auditService: AuditService,
   ) {}
 
   async createPurchaseInvoice(dto: CreatePurchaseInvoiceDto): Promise<PurchaseInvoiceWithLines> {
     return this.runInTransaction(undefined, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const supplier = await this.partiesService.findById(dto.supplierId, tx.client);
       if (supplier.type !== 'SUPPLIER' && supplier.type !== 'BOTH') {
         throw new DomainValidationException('Purchase invoices require a supplier party', {
@@ -154,7 +158,7 @@ export class ProcurementService {
           totalAmount,
           landedCostExtra,
           landedCostMethod,
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           notes: normalizeNotes(dto.notes),
         },
         tx.client,
@@ -189,6 +193,23 @@ export class ProcurementService {
         );
       }
 
+      await this.auditService.record(
+        {
+          entityType: 'purchase_invoice',
+          entityId: invoice.id,
+          action: 'PURCHASE_INVOICE_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: invoice.docNo,
+            supplierId: invoice.supplierId,
+            warehouseId: invoice.warehouseId,
+            totalAmount: invoice.totalAmount,
+            lineCount: lines.length,
+          },
+        },
+        tx.client,
+      );
+
       return { invoice, lines };
     });
   }
@@ -221,6 +242,8 @@ export class ProcurementService {
       if (lines.length === 0) {
         throw new DomainValidationException('Purchase invoice has no lines', { invoiceId });
       }
+
+      const actorId = resolveActorId(tx, invoice.createdBy);
 
       const postedLines: PurchaseInvoiceLineRecord[] = [];
       for (const line of lines) {
@@ -260,6 +283,21 @@ export class ProcurementService {
         DecimalMath.of(invoice.totalAmount).neg().toString(),
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'purchase_invoice',
+          entityId: posted.id,
+          action: 'PURCHASE_INVOICE_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            supplierId: posted.supplierId,
+            warehouseId: posted.warehouseId,
+            totalAmount: posted.totalAmount,
+          },
+        },
+        tx.client,
+      );
 
       return { invoice: posted, lines: postedLines };
     });
@@ -267,6 +305,7 @@ export class ProcurementService {
 
   async createPurchaseReturn(dto: CreatePurchaseReturnDto): Promise<PurchaseReturnWithLines> {
     return this.runInTransaction(undefined, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const invoice = await this.procurementRepository.findInvoiceById(
         dto.purchaseInvoiceId,
         tx.client,
@@ -320,7 +359,7 @@ export class ProcurementService {
           purchaseInvoiceId: invoice.id,
           returnDate: dto.returnDate ?? todayIsoDate(),
           totalAmount: DecimalMath.toScaledString(totalAmount, MONEY_SCALE),
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           notes: normalizeNotes(dto.notes),
         },
         tx.client,
@@ -335,6 +374,22 @@ export class ProcurementService {
           ),
         );
       }
+
+      await this.auditService.record(
+        {
+          entityType: 'purchase_return',
+          entityId: purchaseReturn.id,
+          action: 'PURCHASE_RETURN_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: purchaseReturn.docNo,
+            purchaseInvoiceId: purchaseReturn.purchaseInvoiceId,
+            totalAmount: purchaseReturn.totalAmount,
+            lineCount: lines.length,
+          },
+        },
+        tx.client,
+      );
 
       return { purchaseReturn, lines };
     });
@@ -379,6 +434,7 @@ export class ProcurementService {
       if (lines.length === 0) {
         throw new DomainValidationException('Purchase return has no lines', { returnId });
       }
+      const actorId = resolveActorId(tx, purchaseReturn.createdBy);
 
       const invoiceLines = await this.procurementRepository.listInvoiceLines(invoice.id, tx.client);
       const invoiceLinesById = new Map(invoiceLines.map((line) => [line.id, line]));
@@ -429,6 +485,20 @@ export class ProcurementService {
         tx.client,
       );
       await this.partiesService.adjustBalance(invoice.supplierId, posted.totalAmount, tx.client);
+      await this.auditService.record(
+        {
+          entityType: 'purchase_return',
+          entityId: posted.id,
+          action: 'PURCHASE_RETURN_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            purchaseInvoiceId: posted.purchaseInvoiceId,
+            totalAmount: posted.totalAmount,
+          },
+        },
+        tx.client,
+      );
 
       return { purchaseReturn: posted, lines };
     });
