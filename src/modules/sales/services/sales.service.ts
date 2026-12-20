@@ -485,6 +485,34 @@ export class SalesService {
     });
   }
 
+  async reversePaymentAllocation(
+    invoiceId: string,
+    allocatedAmount: string,
+    context?: TransactionContext,
+  ): Promise<SalesInvoiceRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const invoice = await this.salesRepository.lockInvoiceForUpdate(invoiceId, tx.client);
+      if (invoice === null) {
+        throw new EntityNotFoundException('Sales invoice', invoiceId);
+      }
+
+      const amount = normalizePositive(allocatedAmount, 'Allocated amount', MONEY_SCALE);
+      const paidAmount = DecimalMath.sub(invoice.paidAmount, amount);
+      if (paidAmount.isNegative()) {
+        throw new DomainValidationException('Paid amount would become negative', {
+          invoiceId,
+          paidAmount: paidAmount.toString(),
+        });
+      }
+
+      return this.salesRepository.updatePaidAmount(
+        invoice.id,
+        DecimalMath.toScaledString(paidAmount, MONEY_SCALE),
+        tx.client,
+      );
+    });
+  }
+
   async getSalesInvoice(invoiceId: string): Promise<SalesInvoiceWithLines> {
     const invoice = await this.salesRepository.findInvoiceById(invoiceId);
     if (invoice === null) {

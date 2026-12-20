@@ -39,6 +39,7 @@ export class CreatePaymentDto {
   @MaxLength(2000)
   notes?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 }

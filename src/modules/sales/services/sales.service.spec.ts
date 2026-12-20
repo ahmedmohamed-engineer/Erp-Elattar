@@ -238,6 +238,7 @@ function createInventoryMock(): Mocked<InventoryService> {
     issueStockFefo: jest.fn(),
     issueFromBatch: jest.fn(),
     reverseMovement: jest.fn(),
+    adjustStock: jest.fn(),
   };
 }
 

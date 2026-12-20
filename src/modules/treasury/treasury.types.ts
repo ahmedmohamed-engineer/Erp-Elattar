@@ -36,6 +36,7 @@ export interface PaymentRecord {
   createdBy: string;
   postedAt: Date | null;
   notes: string | null;
+  reversesPaymentId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,6 +47,7 @@ export interface PaymentAllocationRecord {
   invoiceType: PaymentInvoiceType;
   invoiceId: string;
   allocatedAmount: string;
+  reversesAllocationId: string | null;
   createdAt: Date;
 }
 
@@ -60,6 +62,7 @@ export interface ExpenseRecord {
   createdBy: string;
   postedAt: Date | null;
   notes: string | null;
+  reversesExpenseId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

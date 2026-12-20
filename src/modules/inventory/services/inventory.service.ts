@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
@@ -8,13 +9,16 @@ import {
   InsufficientStockException,
   InvalidQuantityException,
 } from '../../../common/exceptions/domain-exceptions';
+import { resolveActorId } from '../../../common/transactions/actor';
 import {
   TRANSACTION_RUNNER,
   type TransactionContext,
   type TransactionRunner,
 } from '../../../common/transactions/transaction-runner';
 import { UomConversionService } from '../../../common/uom/uom-conversion.service';
+import { AuditService } from '../../audit/services/audit.service';
 import { CatalogService } from '../../catalog/services/catalog.service';
+import type { AdjustStockDto } from '../dto/adjust-stock.dto';
 import type { CreateWarehouseDto } from '../dto/create-warehouse.dto';
 import type { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
 import type { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
@@ -80,6 +84,7 @@ export class InventoryService {
     private readonly inventoryRepository: InventoryRepository,
     private readonly catalogService: CatalogService,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
+    private readonly auditService: AuditService,
   ) {}
 
   async createWarehouse(dto: CreateWarehouseDto): Promise<WarehouseRecord> {
@@ -121,6 +126,7 @@ export class InventoryService {
     context?: TransactionContext,
   ): Promise<StockMovementRecord> {
     return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const item = await this.catalogService.getItem(dto.itemId, tx.client);
       this.assertStockedItem(item);
       await this.assertActiveWarehouse(dto.warehouseId, tx.client);
@@ -156,7 +162,7 @@ export class InventoryService {
           qtyChange: baseQty,
           costSnapshot: unitCost,
           balanceAfter: baseQty,
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           sourceLineId: dto.sourceLineId ?? null,
           reversesMovementId: null,
         },
@@ -177,6 +183,7 @@ export class InventoryService {
     context?: TransactionContext,
   ): Promise<FefoAllocationResult> {
     return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const item = await this.catalogService.getItem(dto.itemId, tx.client);
       this.assertStockedItem(item);
       await this.assertActiveWarehouse(dto.warehouseId, tx.client);
@@ -223,7 +230,7 @@ export class InventoryService {
               DecimalMath.sub(available, take),
               QUANTITY_SCALE,
             ),
-            createdBy: dto.createdBy,
+            createdBy: actorId,
             sourceLineId: dto.sourceLineId ?? null,
             reversesMovementId: null,
           },
@@ -262,6 +269,7 @@ export class InventoryService {
     context?: TransactionContext,
   ): Promise<StockMovementRecord> {
     return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const item = await this.catalogService.getItem(dto.itemId, tx.client);
       this.assertStockedItem(item);
       await this.assertActiveWarehouse(dto.warehouseId, tx.client);
@@ -309,8 +317,101 @@ export class InventoryService {
             DecimalMath.sub(available, requested),
             QUANTITY_SCALE,
           ),
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           sourceLineId: dto.sourceLineId ?? null,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
+    });
+  }
+
+  async adjustStock(
+    dto: AdjustStockDto,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
+      const reason = dto.reason.trim();
+      if (reason === '') {
+        throw new DomainValidationException('Stock adjustment reason must not be empty', {
+          itemId: dto.itemId,
+        });
+      }
+
+      const item = await this.catalogService.getItem(dto.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(dto.warehouseId, tx.client);
+
+      const requestedQty = await this.toBaseQuantity(
+        dto.itemId,
+        dto.quantity,
+        dto.uomId,
+        tx.client,
+      );
+      const batch = await this.inventoryRepository.lockBatchForUpdate(dto.batchId, tx.client);
+      if (batch === null) {
+        throw new EntityNotFoundException('Inventory batch', dto.batchId);
+      }
+      if (batch.warehouseId !== dto.warehouseId || batch.itemId !== dto.itemId) {
+        throw new DomainValidationException('Batch does not belong to the warehouse/item', {
+          batchId: batch.id,
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+        });
+      }
+
+      const available = DecimalMath.of(batch.remainingQty);
+      const requested = DecimalMath.of(requestedQty);
+      if (dto.movementType === 'ADJUSTMENT_OUT' && available.lt(requested)) {
+        throw new InsufficientStockException(available.toString(), requestedQty, {
+          batchId: batch.id,
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+        });
+      }
+
+      const qtyChange = DecimalMath.toScaledString(
+        dto.movementType === 'ADJUSTMENT_IN' ? requested : requested.neg(),
+        QUANTITY_SCALE,
+      );
+      const balanceAfter = DecimalMath.toScaledString(
+        DecimalMath.add(available, DecimalMath.of(qtyChange)),
+        QUANTITY_SCALE,
+      );
+      const refId = randomUUID();
+
+      await this.auditService.record(
+        {
+          entityType: 'stock_adjustment',
+          entityId: refId,
+          action: 'STOCK_ADJUSTMENT',
+          userId: actorId,
+          newValues: {
+            batchId: batch.id,
+            itemId: dto.itemId,
+            warehouseId: dto.warehouseId,
+            movementType: dto.movementType,
+            qtyChange,
+            reason,
+          },
+        },
+        tx.client,
+      );
+
+      return this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: dto.warehouseId,
+          itemId: dto.itemId,
+          batchId: batch.id,
+          movementType: dto.movementType,
+          refType: 'STOCK_ADJUSTMENT',
+          refId,
+          qtyChange,
+          costSnapshot: batch.unitCost,
+          balanceAfter,
+          createdBy: actorId,
+          sourceLineId: null,
           reversesMovementId: null,
         },
         tx.client,
@@ -328,6 +429,7 @@ export class InventoryService {
     context?: TransactionContext,
   ): Promise<StockMovementRecord> {
     return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const original = await this.inventoryRepository.findMovementById(movementId, tx.client);
       if (original === null) {
         throw new EntityNotFoundException('Stock movement', movementId);
@@ -371,7 +473,7 @@ export class InventoryService {
             DecimalMath.add(original.balanceAfter, reversedQty),
             QUANTITY_SCALE,
           ),
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           sourceLineId: original.sourceLineId,
           reversesMovementId: original.id,
         },
