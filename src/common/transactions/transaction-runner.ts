@@ -12,6 +12,7 @@ export interface TransactionContext {
   readonly id: string;
   readonly client: PoolClient;
   readonly actorId?: string;
+  readonly allowActorFallback?: boolean;
 }
 
 export interface TransactionRunner {

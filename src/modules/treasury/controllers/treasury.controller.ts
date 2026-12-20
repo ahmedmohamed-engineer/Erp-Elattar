@@ -9,6 +9,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Roles } from '../../../common/auth/auth.decorators';
+import { TREASURY_CONTROL_ROLES, TREASURY_WRITE_ROLES } from '../../../common/auth/role-policies';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -38,6 +40,7 @@ export class TreasuryController {
 
   @Post('accounts')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async createAccount(
     @Body() dto: CreateFinancialAccountDto,
@@ -72,6 +75,7 @@ export class TreasuryController {
 
   @Post('payments')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_WRITE_ROLES)
   @Idempotent()
   async createPayment(@Body() dto: CreatePaymentDto): Promise<ApiResponse<PaymentRecord>> {
     const payment: PaymentRecord = await this.treasuryService.createPayment(dto);
@@ -80,6 +84,7 @@ export class TreasuryController {
 
   @Post('payments/:paymentId/allocations')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_WRITE_ROLES)
   @Idempotent()
   async allocatePayment(
     @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
@@ -94,6 +99,7 @@ export class TreasuryController {
 
   @Post('payments/:paymentId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async postPayment(
     @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
@@ -104,6 +110,7 @@ export class TreasuryController {
 
   @Post('payments/:paymentId/reverse')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async reversePayment(
     @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
@@ -115,6 +122,7 @@ export class TreasuryController {
 
   @Post('expenses')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async createExpense(@Body() dto: CreateExpenseDto): Promise<ApiResponse<ExpenseRecord>> {
     const expense: ExpenseRecord = await this.treasuryService.createExpense(dto);
@@ -123,6 +131,7 @@ export class TreasuryController {
 
   @Post('expenses/:expenseId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async postExpense(
     @Param('expenseId', new ParseUUIDPipe()) expenseId: string,
@@ -133,6 +142,7 @@ export class TreasuryController {
 
   @Post('expenses/:expenseId/reverse')
   @UseGuards(IdempotencyGuard)
+  @Roles(...TREASURY_CONTROL_ROLES)
   @Idempotent()
   async reverseExpense(
     @Param('expenseId', new ParseUUIDPipe()) expenseId: string,

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/unbound-method */
 import type { DatabaseService } from '../../database/database.service';
+import type { ConfigService } from '@nestjs/config';
 import { PostgresTransactionRunner } from './postgres-transaction-runner';
 import type { PoolClient } from 'pg';
 import type { TransactionContext } from './transaction-runner';
@@ -80,5 +81,26 @@ describe('PostgresTransactionRunner', () => {
 
     expect(innerTx).toBe(outerTx);
     expect((dbService.withTransaction as jest.Mock).mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it('disables DTO actor fallback only in production transactions', async () => {
+    const productionConfig = {
+      get: jest.fn((key: string) => (key === 'nodeEnv' ? 'production' : undefined)),
+    } as unknown as ConfigService;
+    const productionRunner = new PostgresTransactionRunner(dbService, undefined, productionConfig);
+    const productionWork = jest.fn().mockResolvedValue('ok');
+
+    await productionRunner.run(productionWork);
+
+    expect(productionWork).toHaveBeenCalledWith(
+      expect.objectContaining({ allowActorFallback: false }),
+    );
+
+    const developmentWork = jest.fn().mockResolvedValue('ok');
+    await runner.run(developmentWork);
+
+    expect(developmentWork).toHaveBeenCalledWith(
+      expect.objectContaining({ allowActorFallback: true }),
+    );
   });
 });

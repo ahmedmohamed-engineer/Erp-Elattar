@@ -20,12 +20,25 @@ import type {
   PaymentAllocationRecord,
   PaymentRecord,
 } from '../../src/modules/treasury/treasury.types';
-import { requireRow, seedActor, seedParty, seedWarehouse, type SeededActor } from '../db/fixtures';
+import {
+  requireRow,
+  seedActor,
+  seedCategory,
+  seedItem,
+  seedParty,
+  seedUom,
+  seedWarehouse,
+  type SeededActor,
+} from '../db/fixtures';
 import { createIntegrationDatabase, type IntegrationDatabase } from '../db/harness';
 import { createIntegrationApp, signTestJwt } from '../db/test-app';
 
 interface IdRow extends QueryResultRow {
   id: string;
+}
+
+interface CountRow extends QueryResultRow {
+  count: number;
 }
 
 interface BalanceRow extends QueryResultRow {
@@ -139,6 +152,186 @@ describe('HTTP flows (integration)', () => {
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${cashierJwt}`);
     expect(forbiddenJwt.status).toBe(403);
+  });
+
+  it('rejects expired, missing-claim, wrong-issuer, wrong-audience, and inactive-user tokens', async () => {
+    const expired = signTestJwt({
+      sub: actor.userId,
+      roles: ['admin'],
+      exp: Math.floor(Date.now() / 1000) - 1,
+    });
+    const expiredResponse = await request(server())
+      .get('/api/v1/integration-probe/admin')
+      .set('authorization', `Bearer ${expired}`);
+    expect(expiredResponse.status).toBe(401);
+
+    const missingExp = signTestJwt({ sub: actor.userId, roles: ['admin'], exp: undefined });
+    const missingExpResponse = await request(server())
+      .get('/api/v1/integration-probe/admin')
+      .set('authorization', `Bearer ${missingExp}`);
+    expect(missingExpResponse.status).toBe(401);
+
+    const wrongIssuer = signTestJwt({ sub: actor.userId, roles: ['admin'], iss: 'other-issuer' });
+    const wrongIssuerResponse = await request(server())
+      .get('/api/v1/integration-probe/admin')
+      .set('authorization', `Bearer ${wrongIssuer}`);
+    expect(wrongIssuerResponse.status).toBe(401);
+
+    const wrongAudience = signTestJwt({
+      sub: actor.userId,
+      roles: ['admin'],
+      aud: 'other-audience',
+    });
+    const wrongAudienceResponse = await request(server())
+      .get('/api/v1/integration-probe/admin')
+      .set('authorization', `Bearer ${wrongAudience}`);
+    expect(wrongAudienceResponse.status).toBe(401);
+
+    const inactive = await seedActor(db, {
+      roleCode: 'inactive',
+      username: 'inactive-admin',
+      isActive: false,
+    });
+    const inactiveJwt = signTestJwt({ sub: inactive.userId, roles: ['admin'] });
+    const inactiveResponse = await request(server())
+      .get('/api/v1/integration-probe/admin')
+      .set('authorization', `Bearer ${inactiveJwt}`);
+    expect(inactiveResponse.status).toBe(403);
+
+    const inactiveWrite = await request(server())
+      .post('/api/v1/catalog/categories')
+      .set({ 'x-actor-id': inactive.userId, 'x-actor-roles': 'admin' })
+      .send({ code: 'INACTIVE-CAT', nameAr: 'Inactive Category' });
+    expect(inactiveWrite.status).toBe(403);
+
+    const inactiveCategories = await db.query<CountRow>(
+      `SELECT count(*)::int AS count FROM categories WHERE code = 'INACTIVE-CAT'`,
+    );
+    expect(requireRow(inactiveCategories.rows, 'inactive category count').count).toBe(0);
+  });
+
+  it('forbids unauthorized posting, stock adjustment, and movement reversal', async () => {
+    const adminAuth = { 'x-actor-id': actor.userId, 'x-actor-roles': 'admin' };
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'authz-cashier' });
+    const cashierAuth = { 'x-actor-id': cashier.userId, 'x-actor-roles': 'cashier' };
+
+    const categoryId = await seedCategory(db, { code: 'AUTHZ-CAT' });
+    const uomId = await seedUom(db, { code: 'AUTHZ-UOM' });
+    const seededItem = await seedItem(db, {
+      categoryId,
+      baseUomId: uomId,
+      sku: 'AUTHZ-SKU',
+    });
+
+    const purchaseInvoice = await request(server())
+      .post('/api/v1/procurement/purchase-invoices')
+      .set(adminAuth)
+      .set('idempotency-key', 'authz-purchase-create')
+      .send({
+        supplierId,
+        warehouseId: seededWarehouseId,
+        invoiceDate: '2026-02-01',
+        lines: [
+          {
+            itemId: seededItem.itemId,
+            itemUomId: seededItem.baseItemUomId,
+            enteredQty: '2',
+            unitPrice: '10',
+          },
+        ],
+      })
+      .expect(201);
+    const purchaseInvoiceId = apiData<PurchaseInvoiceWithLines>(purchaseInvoice).invoice.id;
+
+    const postedPurchase = await request(server())
+      .post(`/api/v1/procurement/purchase-invoices/${purchaseInvoiceId}/post`)
+      .set(adminAuth)
+      .set('idempotency-key', 'authz-purchase-post')
+      .expect(201);
+    const batchId = apiData<PurchaseInvoiceWithLines>(postedPurchase).lines[0]?.batchId;
+    expect(batchId).toBeTruthy();
+
+    const movement = await db.query<IdRow>(
+      `SELECT id
+         FROM stock_movements
+        WHERE item_id = $1
+        ORDER BY id
+        LIMIT 1`,
+      [seededItem.itemId],
+    );
+    const movementId = requireRow(movement.rows, 'stock movement').id;
+    const movementCountBefore = await db.query<CountRow>(
+      'SELECT count(*)::int AS count FROM stock_movements',
+    );
+
+    const unauthorizedReversal = await request(server())
+      .post(`/api/v1/inventory/movements/${movementId}/reversal`)
+      .set(cashierAuth)
+      .set('idempotency-key', 'authz-cashier-reversal')
+      .send({ createdBy: cashier.userId });
+    expect(unauthorizedReversal.status).toBe(403);
+
+    const unauthorizedAdjustment = await request(server())
+      .post('/api/v1/inventory/stock/adjustments')
+      .set(cashierAuth)
+      .set('idempotency-key', 'authz-cashier-adjustment')
+      .send({
+        warehouseId: seededWarehouseId,
+        itemId: seededItem.itemId,
+        batchId,
+        movementType: 'ADJUSTMENT_IN',
+        quantity: '1',
+        reason: 'unauthorized adjustment',
+        createdBy: cashier.userId,
+      });
+    expect(unauthorizedAdjustment.status).toBe(403);
+
+    const salesInvoice = await request(server())
+      .post('/api/v1/sales/invoices')
+      .set(adminAuth)
+      .set('idempotency-key', 'authz-sales-create')
+      .send({
+        customerId,
+        warehouseId: seededWarehouseId,
+        saleChannel: 'RETAIL',
+        invoiceDate: '2026-02-02',
+        lines: [
+          {
+            itemId: seededItem.itemId,
+            itemUomId: seededItem.baseItemUomId,
+            enteredQty: '1',
+            unitSellPrice: '15',
+          },
+        ],
+      })
+      .expect(201);
+    const salesInvoiceId = apiData<SalesInvoiceWithLines>(salesInvoice).invoice.id;
+
+    const unauthorizedPosting = await request(server())
+      .post(`/api/v1/sales/invoices/${salesInvoiceId}/post`)
+      .set(cashierAuth)
+      .set('idempotency-key', 'authz-cashier-post')
+      .send({});
+    expect(unauthorizedPosting.status).toBe(403);
+
+    const salesStatus = await db.query<{ status: string } & QueryResultRow>(
+      'SELECT status FROM sales_invoices WHERE id = $1',
+      [salesInvoiceId],
+    );
+    expect(requireRow(salesStatus.rows, 'sales invoice status').status).toBe('DRAFT');
+
+    const movementCountAfter = await db.query<CountRow>(
+      'SELECT count(*)::int AS count FROM stock_movements',
+    );
+    expect(requireRow(movementCountAfter.rows, 'movement count').count).toBe(
+      requireRow(movementCountBefore.rows, 'movement count before').count,
+    );
+
+    const batch = await db.query<RemainingRow>(
+      'SELECT remaining_qty FROM inventory_batches WHERE id = $1',
+      [batchId],
+    );
+    expect(requireRow(batch.rows, 'purchase batch').remaining_qty).toBe('2.000000');
   });
 
   it('maps domain errors to the standard error envelope with correct statuses', async () => {

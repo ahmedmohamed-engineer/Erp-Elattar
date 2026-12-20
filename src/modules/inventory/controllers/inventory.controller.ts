@@ -10,6 +10,11 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Roles } from '../../../common/auth/auth.decorators';
+import {
+  INVENTORY_CONTROL_ROLES,
+  INVENTORY_OPERATION_ROLES,
+} from '../../../common/auth/role-policies';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -35,6 +40,7 @@ export class InventoryController {
 
   @Post('warehouses')
   @UseGuards(IdempotencyGuard)
+  @Roles(...INVENTORY_CONTROL_ROLES)
   @Idempotent()
   async createWarehouse(@Body() dto: CreateWarehouseDto): Promise<ApiResponse<WarehouseRecord>> {
     const warehouse: WarehouseRecord = await this.inventoryService.createWarehouse(dto);
@@ -65,6 +71,7 @@ export class InventoryController {
 
   @Post('stock/inbound')
   @UseGuards(IdempotencyGuard)
+  @Roles(...INVENTORY_OPERATION_ROLES)
   @Idempotent()
   async recordInbound(
     @Body() dto: RecordInboundMovementDto,
@@ -75,6 +82,7 @@ export class InventoryController {
 
   @Post('stock/outbound')
   @UseGuards(IdempotencyGuard)
+  @Roles(...INVENTORY_OPERATION_ROLES)
   @Idempotent()
   async issueStock(
     @Body() dto: RecordOutboundMovementDto,
@@ -85,6 +93,7 @@ export class InventoryController {
 
   @Post('stock/adjustments')
   @UseGuards(IdempotencyGuard)
+  @Roles(...INVENTORY_CONTROL_ROLES)
   @Idempotent()
   async adjustStock(@Body() dto: AdjustStockDto): Promise<ApiResponse<StockMovementRecord>> {
     const movement: StockMovementRecord = await this.inventoryService.adjustStock(dto);
@@ -93,6 +102,7 @@ export class InventoryController {
 
   @Post('movements/:movementId/reversal')
   @UseGuards(IdempotencyGuard)
+  @Roles(...INVENTORY_CONTROL_ROLES)
   @Idempotent()
   async reverseMovement(
     @Param('movementId', new ParseIntPipe()) movementId: number,
