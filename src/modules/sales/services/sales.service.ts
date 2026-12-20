@@ -18,6 +18,7 @@ import { PartiesService } from '../../parties/services/parties.service';
 import type { CreateSalesInvoiceDto } from '../dto/create-sales-invoice.dto';
 import type { CreateSalesReturnDto } from '../dto/create-sales-return.dto';
 import type {
+  SalesAllocationDetail,
   SalesInvoiceItemBatchRecord,
   SalesInvoiceRecord,
   SalesInvoiceWithLines,
@@ -50,6 +51,33 @@ function normalizeNotes(notes: string | undefined): string | null {
   }
   const trimmed = notes.trim();
   return trimmed === '' ? null : trimmed;
+}
+
+function calculateReturnLineTotal(allocation: SalesAllocationDetail, baseQty: string): string {
+  const saleValuePerBaseUnit = DecimalMath.div(
+    allocation.salesInvoiceItemLineTotal,
+    allocation.salesInvoiceItemBaseQty,
+  );
+  return DecimalMath.toScaledString(DecimalMath.mul(baseQty, saleValuePerBaseUnit), MONEY_SCALE);
+}
+
+function assertReturnWithinAllocation(
+  allocation: SalesAllocationDetail,
+  requestedBaseQty: string,
+  previouslyReturned: string,
+): void {
+  const cumulative = DecimalMath.add(previouslyReturned, requestedBaseQty);
+  if (cumulative.gt(allocation.deductedBaseQty)) {
+    throw new DomainValidationException(
+      'Cumulative returned quantity exceeds the sold allocation quantity',
+      {
+        salesInvoiceItemBatchId: allocation.id,
+        sold: allocation.deductedBaseQty,
+        alreadyReturned: previouslyReturned,
+        requested: requestedBaseQty,
+      },
+    );
+  }
 }
 
 function todayIsoDate(): string {
@@ -323,17 +351,24 @@ export class SalesService {
         lineTotal: string;
         lineNo: number;
       }[] = [];
+      const allocationsById = new Map<string, SalesAllocationDetail>();
+      const requestedByAllocation = new Map<string, string>();
 
       for (const [index, line] of dto.lines.entries()) {
-        const allocation = await this.salesRepository.findItemBatchDetailById(
-          line.salesInvoiceItemBatchId,
-          tx.client,
-        );
-        if (allocation === null) {
-          throw new EntityNotFoundException(
-            'Sales invoice item batch',
+        let allocation = allocationsById.get(line.salesInvoiceItemBatchId);
+        if (allocation === undefined) {
+          const loaded = await this.salesRepository.findItemBatchDetailById(
             line.salesInvoiceItemBatchId,
+            tx.client,
           );
+          if (loaded === null) {
+            throw new EntityNotFoundException(
+              'Sales invoice item batch',
+              line.salesInvoiceItemBatchId,
+            );
+          }
+          allocation = loaded;
+          allocationsById.set(allocation.id, allocation);
         }
         if (allocation.salesInvoiceId !== invoice.id) {
           throw new DomainValidationException(
@@ -346,11 +381,13 @@ export class SalesService {
         }
 
         const baseQty = normalizePositive(line.baseQty, 'Return base quantity', QUANTITY_SCALE);
-        const lineTotal = DecimalMath.toScaledString(
-          DecimalMath.mul(baseQty, allocation.unitCostPrice),
-          MONEY_SCALE,
-        );
+        const lineTotal = calculateReturnLineTotal(allocation, baseQty);
         totalAmount = DecimalMath.add(totalAmount, lineTotal);
+        const requested = DecimalMath.add(requestedByAllocation.get(allocation.id) ?? '0', baseQty);
+        requestedByAllocation.set(
+          allocation.id,
+          DecimalMath.toScaledString(requested, QUANTITY_SCALE),
+        );
 
         preparedLines.push({
           salesInvoiceItemBatchId: allocation.id,
@@ -358,6 +395,18 @@ export class SalesService {
           lineTotal,
           lineNo: index + 1,
         });
+      }
+
+      for (const [allocationId, requestedBaseQty] of requestedByAllocation) {
+        const allocation = allocationsById.get(allocationId);
+        if (allocation === undefined) {
+          throw new EntityNotFoundException('Sales invoice item batch', allocationId);
+        }
+        const previouslyReturned = await this.salesRepository.sumPostedReturnedBaseQty(
+          allocation.id,
+          tx.client,
+        );
+        assertReturnWithinAllocation(allocation, requestedBaseQty, previouslyReturned);
       }
 
       const salesReturn = await this.salesRepository.insertReturn(
@@ -403,10 +452,11 @@ export class SalesService {
 
   /**
    * Posts a sales return: locks the return header, the original invoice header,
-   * and the customer, validates cumulative returned quantities per allocation,
-   * restocks each line at the original batch unit cost through
-   * InventoryService.recordInbound, then marks the return POSTED and reduces
-   * the customer receivable atomically. Posted invoice rows are never mutated.
+   * and the customer, validates cumulative returned quantities across all lines
+   * per allocation, restores stock to the original usable batch through
+   * InventoryService.recordSalesReturnInbound, then marks the return POSTED and
+   * reduces the customer receivable atomically. Posted invoice rows are never
+   * mutated.
    */
   async postSalesReturn(
     returnId: string,
@@ -441,17 +491,24 @@ export class SalesService {
         throw new DomainValidationException('Sales return has no lines', { returnId });
       }
       const actorId = resolveActorId(tx, salesReturn.createdBy);
+      const allocationsById = new Map<string, SalesAllocationDetail>();
+      const requestedByAllocation = new Map<string, string>();
 
       for (const line of lines) {
-        const allocation = await this.salesRepository.findItemBatchDetailById(
-          line.salesInvoiceItemBatchId,
-          tx.client,
-        );
-        if (allocation === null) {
-          throw new EntityNotFoundException(
-            'Sales invoice item batch',
+        let allocation = allocationsById.get(line.salesInvoiceItemBatchId);
+        if (allocation === undefined) {
+          const loaded = await this.salesRepository.findItemBatchDetailById(
             line.salesInvoiceItemBatchId,
+            tx.client,
           );
+          if (loaded === null) {
+            throw new EntityNotFoundException(
+              'Sales invoice item batch',
+              line.salesInvoiceItemBatchId,
+            );
+          }
+          allocation = loaded;
+          allocationsById.set(allocation.id, allocation);
         }
         if (allocation.salesInvoiceId !== invoice.id) {
           throw new DomainValidationException(
@@ -460,31 +517,44 @@ export class SalesService {
           );
         }
 
+        const requested = DecimalMath.add(
+          requestedByAllocation.get(allocation.id) ?? '0',
+          line.baseQty,
+        );
+        requestedByAllocation.set(
+          allocation.id,
+          DecimalMath.toScaledString(requested, QUANTITY_SCALE),
+        );
+      }
+
+      for (const [allocationId, requestedBaseQty] of requestedByAllocation) {
+        const allocation = allocationsById.get(allocationId);
+        if (allocation === undefined) {
+          throw new EntityNotFoundException('Sales invoice item batch', allocationId);
+        }
         const previouslyReturned = await this.salesRepository.sumPostedReturnedBaseQty(
           allocation.id,
           tx.client,
         );
-        const cumulative = DecimalMath.add(previouslyReturned, line.baseQty);
-        if (cumulative.gt(allocation.deductedBaseQty)) {
-          throw new DomainValidationException(
-            'Cumulative returned quantity exceeds the sold allocation quantity',
-            {
-              salesInvoiceItemBatchId: allocation.id,
-              sold: allocation.deductedBaseQty,
-              alreadyReturned: previouslyReturned,
-              requested: line.baseQty,
-            },
+        assertReturnWithinAllocation(allocation, requestedBaseQty, previouslyReturned);
+      }
+
+      for (const line of lines) {
+        const allocation = allocationsById.get(line.salesInvoiceItemBatchId);
+        if (allocation === undefined) {
+          throw new EntityNotFoundException(
+            'Sales invoice item batch',
+            line.salesInvoiceItemBatchId,
           );
         }
-
-        await this.inventoryService.recordInbound(
+        await this.inventoryService.recordSalesReturnInbound(
           {
             warehouseId: invoice.warehouseId,
             itemId: allocation.itemId,
+            originalBatchId: allocation.batchId,
             quantity: line.baseQty,
             unitCost: allocation.unitCostPrice,
-            batchNumber: `${salesReturn.docNo}-L${line.lineNo}`,
-            movementType: 'SALES_RETURN_IN',
+            fallbackBatchNumber: `${salesReturn.docNo}-L${line.lineNo}`,
             refId: salesReturn.id,
             sourceLineId: line.id,
             createdBy: salesReturn.createdBy,

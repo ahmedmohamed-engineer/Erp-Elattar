@@ -77,6 +77,8 @@ describe('Procurement and Sales (integration)', () => {
   let item1: SeededItem;
   let item2: SeededItem;
   let altItemUomId: string;
+  let categoryId: string;
+  let baseUomId: string;
 
   beforeAll(async () => {
     db = await createIntegrationDatabase();
@@ -90,8 +92,8 @@ describe('Procurement and Sales (integration)', () => {
   beforeEach(async () => {
     await db.reset();
     actor = await seedActor(db);
-    const categoryId = await seedCategory(db, { code: 'CAT1' });
-    const baseUomId = await seedUom(db, { code: 'PCS', dimension: 'COUNT' });
+    categoryId = await seedCategory(db, { code: 'CAT1' });
+    baseUomId = await seedUom(db, { code: 'PCS', dimension: 'COUNT' });
     const altUomId = await seedUom(db, { code: 'BOX', dimension: 'COUNT' });
     item1 = await seedItem(db, { categoryId, baseUomId, sku: 'SKU1' });
     item2 = await seedItem(db, { categoryId, baseUomId, sku: 'SKU2' });
@@ -620,7 +622,7 @@ describe('Procurement and Sales (integration)', () => {
     expect(await readPartyBalance(customerId)).toBe('0.0000');
   });
 
-  it('restocks sales returns at original cost and rejects cumulative over-returns', async () => {
+  it('restocks sales returns at sale value into the original batch and rejects cumulative over-returns', async () => {
     const original = await inventoryService.recordInbound({
       warehouseId,
       itemId: item1.itemId,
@@ -659,23 +661,23 @@ describe('Procurement and Sales (integration)', () => {
 
     expect(draftReturn.salesReturn).toMatchObject({
       status: 'DRAFT',
-      totalAmount: '10.0000',
+      totalAmount: '20.0000',
     });
     expect(draftReturn.lines[0]).toMatchObject({
       salesInvoiceItemBatchId: allocationId,
       baseQty: '2.000000',
-      lineTotal: '10.0000',
+      lineTotal: '20.0000',
     });
 
     const postedReturn = await salesService.postSalesReturn(draftReturn.salesReturn.id);
     expect(postedReturn.salesReturn).toMatchObject({ status: 'POSTED' });
 
-    expect(await readPartyBalance(customerId)).toBe('30.0000');
+    expect(await readPartyBalance(customerId)).toBe('20.0000');
     const originalRemaining = await db.query<RemainingRow>(
       'SELECT remaining_qty FROM inventory_batches WHERE id = $1',
       [original.batchId],
     );
-    expect(requireRow(originalRemaining.rows, 'original batch').remaining_qty).toBe('6.000000');
+    expect(requireRow(originalRemaining.rows, 'original batch').remaining_qty).toBe('8.000000');
 
     const restockMovements = await db.query<MovementRow & { batch_id: string }>(
       `SELECT movement_type, ref_type, qty_change, cost_snapshot, balance_after, batch_id
@@ -689,7 +691,8 @@ describe('Procurement and Sales (integration)', () => {
       ref_type: 'SALES_RETURN',
       qty_change: '2.000000',
       cost_snapshot: '5.000000',
-      balance_after: '2.000000',
+      balance_after: '8.000000',
+      batch_id: original.batchId,
     });
     const restockedBatch = await db.query<BatchCostRow>(
       `SELECT unit_cost, initial_qty, remaining_qty
@@ -699,9 +702,14 @@ describe('Procurement and Sales (integration)', () => {
     );
     expect(requireRow(restockedBatch.rows, 'restocked batch')).toEqual({
       unit_cost: '5.000000',
-      initial_qty: '2.000000',
-      remaining_qty: '2.000000',
+      initial_qty: '10.000000',
+      remaining_qty: '8.000000',
     });
+    const batchCount = await db.query<CountRow>(
+      'SELECT count(*)::int AS count FROM inventory_batches WHERE item_id = $1',
+      [item1.itemId],
+    );
+    expect(requireRow(batchCount.rows, 'batch count').count).toBe(1);
 
     const invoiceAfterReturn = await db.query<InvoiceStateRow>(
       'SELECT status, paid_amount, total_cogs, total_amount FROM sales_invoices WHERE id = $1',
@@ -712,28 +720,210 @@ describe('Procurement and Sales (integration)', () => {
       total_cogs: '20.0000',
     });
 
-    const overReturn = await salesService.createSalesReturn({
-      salesInvoiceId: postedInvoice.invoice.id,
-      returnDate: '2026-01-22',
+    await expect(
+      salesService.createSalesReturn({
+        salesInvoiceId: postedInvoice.invoice.id,
+        returnDate: '2026-01-22',
+        createdBy: actor.userId,
+        lines: [{ salesInvoiceItemBatchId: allocationId, baseQty: '3' }],
+      }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+
+    expect(await readPartyBalance(customerId)).toBe('20.0000');
+  });
+
+  it('validates cumulative return quantities across all lines when posting a draft return', async () => {
+    await inventoryService.recordInbound({
+      warehouseId,
+      itemId: item1.itemId,
+      quantity: '10',
+      unitCost: '5',
+      batchNumber: 'ORIGINAL',
+      expiryDate: isoDateOffset(30),
+      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
-      lines: [{ salesInvoiceItemBatchId: allocationId, baseQty: '3' }],
     });
-    await expect(salesService.postSalesReturn(overReturn.salesReturn.id)).rejects.toBeInstanceOf(
+    const createdInvoice = await salesService.createSalesInvoice({
+      customerId,
+      warehouseId,
+      saleChannel: 'RETAIL',
+      invoiceDate: '2026-01-20',
+      createdBy: actor.userId,
+      lines: [
+        {
+          itemId: item1.itemId,
+          itemUomId: item1.baseItemUomId,
+          enteredQty: '4',
+          unitSellPrice: '10',
+        },
+      ],
+    });
+    const postedInvoice = await salesService.postSalesInvoice(createdInvoice.invoice.id);
+    const allocationId = requireRow(postedInvoice.itemBatches, 'sales allocation').id;
+    const draftReturn = await salesService.createSalesReturn({
+      salesInvoiceId: postedInvoice.invoice.id,
+      returnDate: '2026-01-21',
+      createdBy: actor.userId,
+      lines: [
+        { salesInvoiceItemBatchId: allocationId, baseQty: '1' },
+        { salesInvoiceItemBatchId: allocationId, baseQty: '1' },
+      ],
+    });
+
+    for (const line of draftReturn.lines) {
+      await db.query('UPDATE sales_return_items SET base_qty = $2 WHERE id = $1', [line.id, '3']);
+    }
+
+    await expect(salesService.postSalesReturn(draftReturn.salesReturn.id)).rejects.toBeInstanceOf(
       DomainValidationException,
     );
 
-    const overReturnState = await db.query<QueryResultRow>(
-      'SELECT status FROM sales_returns WHERE id = $1',
-      [overReturn.salesReturn.id],
-    );
-    expect(requireRow(overReturnState.rows, 'over return').status).toBe('DRAFT');
-    expect(await readPartyBalance(customerId)).toBe('30.0000');
-    const overMovements = await db.query<CountRow>(
+    expect(await readPartyBalance(customerId)).toBe('40.0000');
+    const state = await db.query<QueryResultRow>('SELECT status FROM sales_returns WHERE id = $1', [
+      draftReturn.salesReturn.id,
+    ]);
+    expect(requireRow(state.rows, 'over-return draft').status).toBe('DRAFT');
+    const restockCount = await db.query<CountRow>(
       `SELECT count(*)::int AS count
          FROM stock_movements
         WHERE ref_id = $1 AND movement_type = 'SALES_RETURN_IN'`,
-      [overReturn.salesReturn.id],
+      [draftReturn.salesReturn.id],
     );
-    expect(requireRow(overMovements.rows, 'over return movements').count).toBe(0);
+    expect(requireRow(restockCount.rows, 'restock count').count).toBe(0);
+  });
+
+  it('creates a fallback batch when the original allocation batch is disposed', async () => {
+    const original = await inventoryService.recordInbound({
+      warehouseId,
+      itemId: item1.itemId,
+      quantity: '10',
+      unitCost: '5',
+      batchNumber: 'ORIGINAL',
+      expiryDate: isoDateOffset(30),
+      movementType: 'OPENING_BALANCE',
+      createdBy: actor.userId,
+    });
+    const createdInvoice = await salesService.createSalesInvoice({
+      customerId,
+      warehouseId,
+      saleChannel: 'RETAIL',
+      invoiceDate: '2026-01-20',
+      createdBy: actor.userId,
+      lines: [
+        {
+          itemId: item1.itemId,
+          itemUomId: item1.baseItemUomId,
+          enteredQty: '4',
+          unitSellPrice: '10',
+        },
+      ],
+    });
+    const postedInvoice = await salesService.postSalesInvoice(createdInvoice.invoice.id);
+    const allocationId = requireRow(postedInvoice.itemBatches, 'sales allocation').id;
+    await db.query("UPDATE inventory_batches SET status = 'DISPOSED' WHERE id = $1", [
+      original.batchId,
+    ]);
+
+    const draftReturn = await salesService.createSalesReturn({
+      salesInvoiceId: postedInvoice.invoice.id,
+      returnDate: '2026-01-21',
+      createdBy: actor.userId,
+      lines: [{ salesInvoiceItemBatchId: allocationId, baseQty: '2' }],
+    });
+    await salesService.postSalesReturn(draftReturn.salesReturn.id);
+
+    expect(await readPartyBalance(customerId)).toBe('20.0000');
+    const movementResult = await db.query<MovementRow & { batch_id: string }>(
+      `SELECT movement_type, ref_type, qty_change, cost_snapshot, balance_after, batch_id
+         FROM stock_movements
+        WHERE ref_id = $1 AND movement_type = 'SALES_RETURN_IN'`,
+      [draftReturn.salesReturn.id],
+    );
+    const restock = requireRow(movementResult.rows, 'fallback restock movement');
+    expect(restock).toMatchObject({
+      qty_change: '2.000000',
+      cost_snapshot: '5.000000',
+      balance_after: '2.000000',
+    });
+    expect(restock.batch_id).not.toBe(original.batchId);
+
+    const fallbackBatch = await db.query<BatchCostRow & { batch_number: string; status: string }>(
+      `SELECT batch_number, unit_cost, initial_qty, remaining_qty, status
+         FROM inventory_batches
+        WHERE id = $1`,
+      [restock.batch_id],
+    );
+    expect(requireRow(fallbackBatch.rows, 'fallback batch')).toEqual({
+      batch_number: `${draftReturn.salesReturn.docNo}-L1`,
+      unit_cost: '5.000000',
+      initial_qty: '2.000000',
+      remaining_qty: '2.000000',
+      status: 'ACTIVE',
+    });
+    const originalAfter = await db.query<RemainingRow & { status: string }>(
+      'SELECT remaining_qty, status FROM inventory_batches WHERE id = $1',
+      [original.batchId],
+    );
+    expect(requireRow(originalAfter.rows, 'original batch after fallback')).toEqual({
+      remaining_qty: '6.000000',
+      status: 'DISPOSED',
+    });
+  });
+
+  it('posts SERVICE and NON_STOCKED sales lines without allocations or stock movements', async () => {
+    const serviceItem = await seedItem(db, {
+      categoryId,
+      baseUomId,
+      sku: 'SRV1',
+      itemType: 'SERVICE',
+    });
+    const nonStockedItem = await seedItem(db, {
+      categoryId,
+      baseUomId,
+      sku: 'NS1',
+      itemType: 'NON_STOCKED',
+    });
+
+    const created = await salesService.createSalesInvoice({
+      customerId,
+      warehouseId,
+      saleChannel: 'RETAIL',
+      invoiceDate: '2026-01-20',
+      createdBy: actor.userId,
+      lines: [
+        {
+          itemId: serviceItem.itemId,
+          itemUomId: serviceItem.baseItemUomId,
+          enteredQty: '2',
+          unitSellPrice: '15',
+        },
+        {
+          itemId: nonStockedItem.itemId,
+          itemUomId: nonStockedItem.baseItemUomId,
+          enteredQty: '1',
+          unitSellPrice: '5',
+        },
+      ],
+    });
+    expect(created.invoice.totalAmount).toBe('35.0000');
+
+    const posted = await salesService.postSalesInvoice(created.invoice.id);
+
+    expect(posted.invoice).toMatchObject({ status: 'POSTED', totalCogs: '0.0000' });
+    expect(posted.itemBatches).toEqual([]);
+    expect(await readPartyBalance(customerId)).toBe('35.0000');
+    const allocations = await db.query<CountRow>(
+      `SELECT count(*)::int AS count
+         FROM sales_invoice_item_batches sib
+         JOIN sales_invoice_items sii ON sii.id = sib.sales_invoice_item_id
+        WHERE sii.sales_invoice_id = $1`,
+      [created.invoice.id],
+    );
+    expect(requireRow(allocations.rows, 'sales allocations').count).toBe(0);
+    const movements = await db.query<CountRow>(
+      'SELECT count(*)::int AS count FROM stock_movements WHERE ref_id = $1',
+      [created.invoice.id],
+    );
+    expect(requireRow(movements.rows, 'stock movements').count).toBe(0);
   });
 });
