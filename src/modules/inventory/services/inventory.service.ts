@@ -396,7 +396,7 @@ export class InventoryService {
     const factor =
       uomId === undefined
         ? '1'
-        : await this.catalogService.getConversionFactor(itemId, uomId, client);
+        : await this.catalogService.getConversionFactorByUom(itemId, uomId, client);
     const baseQty = UomConversionService.convert(enteredQty, factor, 'TO_BASE');
     const parsed = DecimalMath.of(baseQty);
     if (!parsed.gt(0)) {

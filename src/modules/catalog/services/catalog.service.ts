@@ -201,7 +201,28 @@ export class CatalogService {
     return item;
   }
 
-  async getConversionFactor(itemId: string, uomId: string, client?: PoolClient): Promise<string> {
+  async getConversionFactor(
+    itemId: string,
+    itemUomId: string,
+    client?: PoolClient,
+  ): Promise<string> {
+    await this.getItem(itemId, client);
+    const itemUom = await this.catalogRepository.findItemUomById(itemId, itemUomId, client);
+    if (itemUom === null) {
+      throw new UomConversionException(
+        `Unit of measure ${itemUomId} is not configured for item ${itemId}`,
+        { itemId, itemUomId },
+      );
+    }
+
+    return itemUom.conversionFactor;
+  }
+
+  async getConversionFactorByUom(
+    itemId: string,
+    uomId: string,
+    client?: PoolClient,
+  ): Promise<string> {
     const item = await this.getItem(itemId, client);
     if (uomId === item.baseUomId) {
       return '1';

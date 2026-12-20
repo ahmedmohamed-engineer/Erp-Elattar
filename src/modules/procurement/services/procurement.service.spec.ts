@@ -206,6 +206,7 @@ function createCatalogMock(): Mocked<CatalogService> {
   return {
     getItem: jest.fn(),
     getConversionFactor: jest.fn(),
+    getConversionFactorByUom: jest.fn(),
     createCategory: jest.fn(),
     createUom: jest.fn(),
     createItem: jest.fn(),
