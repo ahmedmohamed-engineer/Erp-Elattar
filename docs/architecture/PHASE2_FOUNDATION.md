@@ -44,8 +44,10 @@ Authoritative engineering reference for all Phase 2 module work (`feat/phase-2-*
 - **`IdempotencyGuard`** (`idempotency/`): requires the `Idempotency-Key` header
   (`idempotency-key`), otherwise `BadRequestException`. It is header validation only; persistence
   and replay use the `idempotency_keys` table (unique `(scope, key)`, `request_hash`,
-  `status IN_PROGRESS|COMPLETED|FAILED`, `response_body`, `completed_at`) and must be claimed in the
-  same transaction as the mutation.
+  `status IN_PROGRESS|COMPLETED|FAILED`, `response_body`, `completed_at`) claimed in the same
+  transaction as the mutation. Nested service transactions reuse that active transaction; failed
+  handlers roll back the claim with the mutation, while stale `IN_PROGRESS` leases and legacy
+  `FAILED` rows are reclaimed on retry.
 - **Domain exceptions** (`exceptions/`): `DomainException` base (`code`, `context`, `toJSON`) with
   `InvalidQuantityException`, `InsufficientStockException`, `InsufficientBalanceException`,
   `UomConversionException`, `ImmutableDocumentException`, `UnbalancedTransactionException`,

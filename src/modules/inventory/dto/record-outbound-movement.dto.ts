@@ -34,6 +34,7 @@ export class RecordOutboundMovementDto {
   @IsUUID()
   sourceLineId?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 }

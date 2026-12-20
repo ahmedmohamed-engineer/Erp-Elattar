@@ -787,7 +787,7 @@ Rules:
 
 - Append-only; `INSERT` and `SELECT` only.
 - No FK on `user_id`: a user deletion/anonymization must not rewrite history.
-- Payment, expense, and stock-adjustment operations insert their audit row through the caller’s transaction client so the audit and business changes commit or roll back together. Stock-adjustment audit rows are also the authoritative reference checked by the stock-movement trigger.
+- Audited business mutations insert their audit row through the caller’s transaction client so the audit and business changes commit or roll back together. Coverage includes procurement/sales document creation and posting, payments/allocations/expenses, and stock movements; stock-adjustment audit rows remain the authoritative reference checked by the stock-movement trigger. Actor resolution prefers the authenticated actor context, using optional `createdBy` only as a fallback.
 - Never store passwords, hashes, tokens, or full payment account secrets in `old_values`/`new_values`; use redaction.
 - Indexes: `(entity_type, entity_id, created_at DESC)`, `(user_id, created_at DESC)`, `(action, created_at DESC)`.
 - Optional monthly partitioning is allowed when volume requires it; partitioning must not change the logical contract.
@@ -809,7 +809,7 @@ The architecture requires idempotency for every critical mutation, but the ERD h
 | `created_at`    | timestamptz  |   no |                                      |
 | `completed_at`  | timestamptz  |  yes |                                      |
 
-Constraints: unique `(scope, key)`. Insert the claim in the same transaction as the mutation. On duplicate submission, return the stored result or current status; reject the same key with a different `request_hash`.
+Constraints: unique `(scope, key)`. Insert the claim in the same transaction as the mutation; a handler failure rolls back the claim and mutation together so the same key can be retried. A duplicate completed key with a different `request_hash` is rejected. Fresh `IN_PROGRESS` rows conflict; legacy `FAILED` rows and stale `IN_PROGRESS` leases older than 5 minutes (measured from `created_at`) are atomically reclaimed.
 
 ---
 
@@ -1030,7 +1030,7 @@ For `repack_order_lines`, `batch_id` is nullable for output lines while the orde
 - **Payment reversal:** `POST /treasury/payments/:paymentId/reverse` (optional `createdBy` fallback; `notes`) reverses a `POSTED`, not-yet-reversed payment exactly once. The schema adds `payments.reverses_payment_id` (self-FK, non-self check, partial unique index), `expenses.reverses_expense_id`, and `payment_allocations.reverses_allocation_id`. Reversal validation triggers require a posted original, opposite direction for payments, same account/amount (and party for payments), no reversal-of-reversal, mirrored allocations, and only allocations on the matching reversal payment.
 - **Expense reversal:** `POST /treasury/expenses/:expenseId/reverse` (optional `createdBy` fallback; `notes`) reverses a `POSTED`, not-yet-reversed expense exactly once with the same account and amount, inserting the linked `CASH_IN` treasury row.
 - **Stock adjustment:** `POST /inventory/stock/adjustments` accepts `warehouseId`, `itemId`, `batchId`, `movementType` (`ADJUSTMENT_IN` or `ADJUSTMENT_OUT`), positive decimal `quantity`, optional `uomId` for base-UoM conversion, non-empty `reason`, and optional `createdBy` fallback. The service locks the batch, verifies warehouse/item ownership, rejects negative resulting stock, writes the audit row first, then inserts the movement. `ADJUSTMENT_OUT` is bounded by current batch balance; `ADJUSTMENT_IN` may take `remaining_qty` above `initial_qty`.
-- **Actor and audit:** Reversal and adjustment endpoints use the transactional actor context when present, falling back to an optional DTO `createdBy`; newly added reversal DTOs make `createdBy` optional. Audit rows are inserted through the same transaction client. Audit entity types/actions are `payment`/`PAYMENT_REVERSAL`, `expense`/`EXPENSE_REVERSAL`, and `stock_adjustment`/`STOCK_ADJUSTMENT`.
+- **Actor and audit:** All audited mutations use the transactional actor context when present, falling back to an optional DTO `createdBy`. Audit rows are inserted through the same transaction client. Audit entity types include `payment`, `payment_allocation`, `expense`, `purchase_invoice`, `purchase_return`, `sales_invoice`, `sales_return`, `stock_movement`, and `stock_adjustment`; actions cover create/post/allocation/movement flows plus `PAYMENT_REVERSAL`, `EXPENSE_REVERSAL`, and `STOCK_ADJUSTMENT`.
 - **Append-only enforcement:** `payment_allocations` rejects `UPDATE`/`DELETE` and rejects inserts once the owning payment is `POSTED`; reversal allocations are inserted while the new reversal payment is still a draft and before it is marked posted. Stock movements and treasury transactions remain insert-only, with single-level reversal links.
 - **Reference integrity:** `validate_stock_movement_ref()` requires posted source documents for purchase/sales/returns/transfers/repacks and validates stock-adjustment references against the matching audit row. `apply_stock_movement()` validates signs, reversal links, and locked batch balance atomically.
 
@@ -1222,8 +1222,8 @@ For stock-only postings, skip steps 2–3. For treasury-only postings, skip step
 ### 11.4 Idempotency
 
 - Every critical mutation accepts an idempotency key (`Idempotency-Key` header or equivalent client request id).
-- Insert the claim into `idempotency_keys` in the **same transaction** as the posting.
-- On duplicate `(scope, key)`: return the stored result/status instead of posting again.
+- Insert the claim into `idempotency_keys` in the **same transaction** as the posting; handler failures roll back the claim with the mutation, allowing a same-key retry.
+- On duplicate `(scope, key)`: replay a `COMPLETED` result, reject a fresh `IN_PROGRESS` claim, or atomically reclaim a legacy `FAILED` row or an `IN_PROGRESS` lease older than 5 minutes.
 - If the same key arrives with a different canonical request hash, reject with a conflict.
 - Ledger unique constraints provide a second line of defense against duplicate posting.
 - Async jobs and webhooks use the same mechanism.
