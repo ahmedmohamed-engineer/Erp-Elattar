@@ -70,6 +70,8 @@ erDiagram
     decimal balance_after
     uuid created_by FK "users.id"
     timestamp created_at
+    uuid source_line_id
+    bigint reverses_movement_id FK "stock_movements.id"
   }
   stock_transfers {
     uuid id PK
@@ -226,6 +228,7 @@ erDiagram
     date payment_date
     enum status
     uuid created_by FK "users.id"
+    uuid reverses_payment_id FK "payments.id"
   }
   payment_allocations {
     uuid id PK
@@ -234,6 +237,7 @@ erDiagram
     uuid invoice_id "no DB FK - enforced by service + trigger"
     decimal allocated_amount
     timestamp created_at
+    uuid reverses_allocation_id FK "payment_allocations.id"
   }
   expenses {
     uuid id PK
@@ -244,6 +248,7 @@ erDiagram
     date expense_date
     enum status
     uuid created_by FK "users.id"
+    uuid reverses_expense_id FK "expenses.id"
   }
   treasury_transactions {
     bigint id PK
@@ -255,6 +260,8 @@ erDiagram
     uuid ref_id
     uuid created_by FK "users.id"
     timestamp created_at
+    uuid source_line_id
+    bigint reverses_transaction_id FK "treasury_transactions.id"
   }
   roles {
     uuid id PK
@@ -272,7 +279,7 @@ erDiagram
   }
   audit_logs {
     bigint id PK
-    uuid user_id FK "users.id"
+    uuid user_id "no DB FK - preserves append-only history"
     string action
     string entity_type
     string entity_id
@@ -291,6 +298,7 @@ erDiagram
   warehouses ||--o{ stock_movements : "warehouse_id"
   items ||--o{ stock_movements : "item_id"
   inventory_batches ||--o{ stock_movements : "batch_id"
+  stock_movements |o--o| stock_movements : "reverses_movement_id (one reversal max)"
   warehouses ||--o{ stock_transfers : "from_warehouse_id"
   warehouses ||--o{ stock_transfers : "to_warehouse_id"
   stock_transfers ||--o{ stock_transfer_items : "transfer_id"
@@ -325,9 +333,13 @@ erDiagram
   parties |o--o{ payments : "party_id"
   financial_accounts ||--o{ payments : "account_id"
   payments ||--o{ payment_allocations : "payment_id"
+  payments |o--o| payments : "reverses_payment_id (one reversal max)"
+  payment_allocations |o--o| payment_allocations : "reverses_allocation_id (one reversal max)"
   financial_accounts ||--o{ expenses : "account_id"
+  expenses |o--o| expenses : "reverses_expense_id (one reversal max)"
   financial_accounts ||--o{ treasury_transactions : "account_id"
+  treasury_transactions |o--o| treasury_transactions : "reverses_transaction_id (one reversal max)"
   roles ||--o{ users : "role_id"
-  users |o--o{ audit_logs : "user_id"
+  users |o..o{ audit_logs : "user_id (logical, no DB FK)"
   sales_invoices |o..o{ payment_allocations : "invoice_id (SALES)"
   purchase_invoices |o..o{ payment_allocations : "invoice_id (PURCHASE)"

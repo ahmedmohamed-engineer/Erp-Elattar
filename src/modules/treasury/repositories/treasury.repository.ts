@@ -36,6 +36,7 @@ export interface NewPayment {
   paymentDate: string;
   createdBy: string;
   notes: string | null;
+  reversesPaymentId?: string | null;
 }
 
 export interface NewPaymentAllocation {
@@ -43,6 +44,7 @@ export interface NewPaymentAllocation {
   invoiceType: PaymentInvoiceType;
   invoiceId: string;
   allocatedAmount: string;
+  reversesAllocationId?: string | null;
 }
 
 export interface NewExpense {
@@ -52,6 +54,7 @@ export interface NewExpense {
   expenseDate: string;
   createdBy: string;
   notes: string | null;
+  reversesExpenseId?: string | null;
 }
 
 export interface NewTreasuryTransaction {
@@ -90,6 +93,7 @@ interface PaymentRow extends QueryResultRow {
   created_by: string;
   posted_at: Date | null;
   notes: string | null;
+  reverses_payment_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -100,6 +104,7 @@ interface PaymentAllocationRow extends QueryResultRow {
   invoice_type: PaymentInvoiceType;
   invoice_id: string;
   allocated_amount: string;
+  reverses_allocation_id: string | null;
   created_at: Date;
 }
 
@@ -114,6 +119,7 @@ interface ExpenseRow extends QueryResultRow {
   created_by: string;
   posted_at: Date | null;
   notes: string | null;
+  reverses_expense_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -160,10 +166,10 @@ const ACCOUNT_COLUMNS = `id, code, name_ar, type, currency, current_balance,
        is_active, created_at, updated_at`;
 
 const PAYMENT_COLUMNS = `id, doc_no, direction, party_id, account_id, amount, payment_date,
-       status, created_by, posted_at, notes, created_at, updated_at`;
+       status, created_by, posted_at, notes, reverses_payment_id, created_at, updated_at`;
 
 const EXPENSE_COLUMNS = `id, doc_no, account_id, category, amount, expense_date,
-       status, created_by, posted_at, notes, created_at, updated_at`;
+       status, created_by, posted_at, notes, reverses_expense_id, created_at, updated_at`;
 
 const TREASURY_TXN_COLUMNS = `id::text AS id, account_id, txn_type, amount_signed, balance_after,
        ref_type, ref_id, created_by, source_line_id,
@@ -196,6 +202,7 @@ function mapPayment(row: PaymentRow): PaymentRecord {
     createdBy: row.created_by,
     postedAt: row.posted_at,
     notes: row.notes,
+    reversesPaymentId: row.reverses_payment_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -208,6 +215,7 @@ function mapAllocation(row: PaymentAllocationRow): PaymentAllocationRecord {
     invoiceType: row.invoice_type,
     invoiceId: row.invoice_id,
     allocatedAmount: row.allocated_amount,
+    reversesAllocationId: row.reverses_allocation_id,
     createdAt: row.created_at,
   };
 }
@@ -224,6 +232,7 @@ function mapExpense(row: ExpenseRow): ExpenseRecord {
     createdBy: row.created_by,
     postedAt: row.posted_at,
     notes: row.notes,
+    reversesExpenseId: row.reverses_expense_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -303,6 +312,43 @@ export class TreasuryRepository {
     return row === undefined ? null : mapAccount(row);
   }
 
+  async findPaymentReversalId(paymentId: string, client?: PoolClient): Promise<string | null> {
+    const result = await this.runQuery<{ id: string }>(
+      `SELECT id FROM payments WHERE reverses_payment_id = $1 LIMIT 1`,
+      [paymentId],
+      client,
+    );
+    return result.rows[0]?.id ?? null;
+  }
+
+  async findExpenseReversalId(expenseId: string, client?: PoolClient): Promise<string | null> {
+    const result = await this.runQuery<{ id: string }>(
+      `SELECT id FROM expenses WHERE reverses_expense_id = $1 LIMIT 1`,
+      [expenseId],
+      client,
+    );
+    return result.rows[0]?.id ?? null;
+  }
+
+  async findTreasuryTransactionByRef(
+    refType: TreasuryRefType,
+    refId: string,
+    client?: PoolClient,
+  ): Promise<TreasuryTransactionRecord | null> {
+    const result = await this.runQuery<TreasuryTransactionRow>(
+      `SELECT ${TREASURY_TXN_COLUMNS}
+         FROM treasury_transactions
+        WHERE ref_type = $1
+          AND ref_id = $2
+          AND reverses_transaction_id IS NULL
+        LIMIT 1`,
+      [refType, refId],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapTreasuryTransaction(row);
+  }
+
   async findPaymentById(id: string, client?: PoolClient): Promise<PaymentRecord | null> {
     const result = await this.runQuery<PaymentRow>(
       `SELECT ${PAYMENT_COLUMNS} FROM payments WHERE id = $1`,
@@ -326,8 +372,10 @@ export class TreasuryRepository {
   async insertPayment(input: NewPayment, client?: PoolClient): Promise<PaymentRecord> {
     try {
       const result = await this.runQuery<PaymentRow>(
-        `INSERT INTO payments (direction, party_id, account_id, amount, payment_date, created_by, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO payments
+           (direction, party_id, account_id, amount, payment_date, created_by, notes,
+            reverses_payment_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING ${PAYMENT_COLUMNS}`,
         [
           input.direction,
@@ -337,6 +385,7 @@ export class TreasuryRepository {
           input.paymentDate,
           input.createdBy,
           input.notes,
+          input.reversesPaymentId ?? null,
         ],
         client,
       );
@@ -376,10 +425,18 @@ export class TreasuryRepository {
   ): Promise<PaymentAllocationRecord> {
     try {
       const result = await this.runQuery<PaymentAllocationRow>(
-        `INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, allocated_amount)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, payment_id, invoice_type, invoice_id, allocated_amount, created_at`,
-        [input.paymentId, input.invoiceType, input.invoiceId, input.allocatedAmount],
+        `INSERT INTO payment_allocations
+           (payment_id, invoice_type, invoice_id, allocated_amount, reverses_allocation_id)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, payment_id, invoice_type, invoice_id, allocated_amount,
+                   reverses_allocation_id, created_at`,
+        [
+          input.paymentId,
+          input.invoiceType,
+          input.invoiceId,
+          input.allocatedAmount,
+          input.reversesAllocationId ?? null,
+        ],
         client,
       );
       const row = result.rows[0];
@@ -397,7 +454,8 @@ export class TreasuryRepository {
     client?: PoolClient,
   ): Promise<PaymentAllocationRecord[]> {
     const result = await this.runQuery<PaymentAllocationRow>(
-      `SELECT id, payment_id, invoice_type, invoice_id, allocated_amount, created_at
+      `SELECT id, payment_id, invoice_type, invoice_id, allocated_amount,
+              reverses_allocation_id, created_at
          FROM payment_allocations
         WHERE payment_id = $1
         ORDER BY created_at, id`,
@@ -430,8 +488,10 @@ export class TreasuryRepository {
   async insertExpense(input: NewExpense, client?: PoolClient): Promise<ExpenseRecord> {
     try {
       const result = await this.runQuery<ExpenseRow>(
-        `INSERT INTO expenses (account_id, category, amount, expense_date, created_by, notes)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO expenses
+           (account_id, category, amount, expense_date, created_by, notes,
+            reverses_expense_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING ${EXPENSE_COLUMNS}`,
         [
           input.accountId,
@@ -440,6 +500,7 @@ export class TreasuryRepository {
           input.expenseDate,
           input.createdBy,
           input.notes,
+          input.reversesExpenseId ?? null,
         ],
         client,
       );

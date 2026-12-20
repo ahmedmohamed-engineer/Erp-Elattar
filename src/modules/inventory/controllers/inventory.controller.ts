@@ -8,9 +8,13 @@ import {
   Post,
   Query,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
+import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
+import { Idempotent } from '../../../common/idempotency/idempotent.decorator';
+import { AdjustStockDto } from '../dto/adjust-stock.dto';
 import { CreateWarehouseDto } from '../dto/create-warehouse.dto';
 import { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
 import { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
@@ -25,11 +29,13 @@ import type {
 import { InventoryService } from '../services/inventory.service';
 
 @Controller('inventory')
+@UseInterceptors(IdempotencyInterceptor)
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
 
   @Post('warehouses')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async createWarehouse(@Body() dto: CreateWarehouseDto): Promise<ApiResponse<WarehouseRecord>> {
     const warehouse: WarehouseRecord = await this.inventoryService.createWarehouse(dto);
     return ApiResponseFactory.success<WarehouseRecord>(warehouse);
@@ -59,6 +65,7 @@ export class InventoryController {
 
   @Post('stock/inbound')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async recordInbound(
     @Body() dto: RecordInboundMovementDto,
   ): Promise<ApiResponse<StockMovementRecord>> {
@@ -68,6 +75,7 @@ export class InventoryController {
 
   @Post('stock/outbound')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async issueStock(
     @Body() dto: RecordOutboundMovementDto,
   ): Promise<ApiResponse<FefoAllocationResult>> {
@@ -75,8 +83,17 @@ export class InventoryController {
     return ApiResponseFactory.success<FefoAllocationResult>(result);
   }
 
+  @Post('stock/adjustments')
+  @UseGuards(IdempotencyGuard)
+  @Idempotent()
+  async adjustStock(@Body() dto: AdjustStockDto): Promise<ApiResponse<StockMovementRecord>> {
+    const movement: StockMovementRecord = await this.inventoryService.adjustStock(dto);
+    return ApiResponseFactory.success<StockMovementRecord>(movement);
+  }
+
   @Post('movements/:movementId/reversal')
   @UseGuards(IdempotencyGuard)
+  @Idempotent()
   async reverseMovement(
     @Param('movementId', new ParseIntPipe()) movementId: number,
     @Body() dto: ReverseMovementDto,

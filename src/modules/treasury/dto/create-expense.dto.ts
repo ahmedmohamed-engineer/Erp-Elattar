@@ -22,6 +22,7 @@ export class CreateExpenseDto {
   @MaxLength(2000)
   notes?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 }

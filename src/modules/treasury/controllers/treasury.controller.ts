@@ -18,6 +18,8 @@ import { CreateExpenseDto } from '../dto/create-expense.dto';
 import { CreateFinancialAccountDto } from '../dto/create-financial-account.dto';
 import { CreatePaymentDto } from '../dto/create-payment.dto';
 import { ListTreasuryTransactionsQueryDto } from '../dto/list-treasury-transactions-query.dto';
+import { ReverseExpenseDto } from '../dto/reverse-expense.dto';
+import { ReversePaymentDto } from '../dto/reverse-payment.dto';
 import type {
   ExpenseRecord,
   FinancialAccountRecord,
@@ -100,6 +102,17 @@ export class TreasuryController {
     return ApiResponseFactory.success<PostPaymentResult>(result);
   }
 
+  @Post('payments/:paymentId/reverse')
+  @UseGuards(IdempotencyGuard)
+  @Idempotent()
+  async reversePayment(
+    @Param('paymentId', new ParseUUIDPipe()) paymentId: string,
+    @Body() dto: ReversePaymentDto,
+  ): Promise<ApiResponse<PostPaymentResult>> {
+    const result: PostPaymentResult = await this.treasuryService.reversePayment(paymentId, dto);
+    return ApiResponseFactory.success<PostPaymentResult>(result);
+  }
+
   @Post('expenses')
   @UseGuards(IdempotencyGuard)
   @Idempotent()
@@ -115,6 +128,17 @@ export class TreasuryController {
     @Param('expenseId', new ParseUUIDPipe()) expenseId: string,
   ): Promise<ApiResponse<PostExpenseResult>> {
     const result: PostExpenseResult = await this.treasuryService.postExpense(expenseId);
+    return ApiResponseFactory.success<PostExpenseResult>(result);
+  }
+
+  @Post('expenses/:expenseId/reverse')
+  @UseGuards(IdempotencyGuard)
+  @Idempotent()
+  async reverseExpense(
+    @Param('expenseId', new ParseUUIDPipe()) expenseId: string,
+    @Body() dto: ReverseExpenseDto,
+  ): Promise<ApiResponse<PostExpenseResult>> {
+    const result: PostExpenseResult = await this.treasuryService.reverseExpense(expenseId, dto);
     return ApiResponseFactory.success<PostExpenseResult>(result);
   }
 }

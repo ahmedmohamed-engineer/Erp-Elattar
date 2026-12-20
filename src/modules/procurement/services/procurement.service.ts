@@ -467,6 +467,34 @@ export class ProcurementService {
     });
   }
 
+  async reversePaymentAllocation(
+    invoiceId: string,
+    allocatedAmount: string,
+    context?: TransactionContext,
+  ): Promise<PurchaseInvoiceRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const invoice = await this.procurementRepository.lockInvoiceForUpdate(invoiceId, tx.client);
+      if (invoice === null) {
+        throw new EntityNotFoundException('Purchase invoice', invoiceId);
+      }
+
+      const amount = normalizePositive(allocatedAmount, 'Allocated amount', MONEY_SCALE);
+      const paidAmount = DecimalMath.sub(invoice.paidAmount, amount);
+      if (paidAmount.isNegative()) {
+        throw new DomainValidationException('Paid amount would become negative', {
+          invoiceId,
+          paidAmount: paidAmount.toString(),
+        });
+      }
+
+      return this.procurementRepository.updatePaidAmount(
+        invoice.id,
+        DecimalMath.toScaledString(paidAmount, MONEY_SCALE),
+        tx.client,
+      );
+    });
+  }
+
   async getPurchaseInvoice(invoiceId: string): Promise<PurchaseInvoiceWithLines> {
     const invoice = await this.procurementRepository.findInvoiceById(invoiceId);
     if (invoice === null) {

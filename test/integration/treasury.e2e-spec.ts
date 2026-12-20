@@ -349,4 +349,188 @@ describe('Treasury (integration)', () => {
     );
     expect(requireRow(smallAllocations.rows, 'small payment allocations').count).toBe(0);
   });
+
+  it('reverses a posted payment with mirrored allocations, ledger, balances, and audit', async () => {
+    const customerId = await seedParty(db, { code: 'CUS1', type: 'CUSTOMER' });
+    const warehouseId = await seedWarehouse(db, { code: 'WH1' });
+    const invoiceId = await seedPostedSalesInvoiceRef(db, {
+      warehouseId,
+      createdBy: actor.userId,
+      customerId,
+      totalAmount: '100.0000',
+    });
+    const account = await treasuryService.createFinancialAccount({
+      code: 'CASH1',
+      nameAr: 'Cash',
+      type: 'CASH',
+    });
+    const payment = await treasuryService.createPayment({
+      direction: 'IN',
+      partyId: customerId,
+      accountId: account.id,
+      amount: '120',
+      createdBy: actor.userId,
+    });
+    await treasuryService.allocatePayment(payment.id, {
+      invoiceType: 'SALES',
+      invoiceId,
+      allocatedAmount: '60',
+    });
+    const posted = await treasuryService.postPayment(payment.id);
+
+    const result = await treasuryService.reversePayment(payment.id, {
+      notes: 'Returned receipt',
+      createdBy: actor.userId,
+    });
+
+    expect(result.payment).toMatchObject({
+      direction: 'OUT',
+      status: 'POSTED',
+      accountId: account.id,
+      partyId: customerId,
+      amount: '120.0000',
+      reversesPaymentId: payment.id,
+      notes: 'Returned receipt',
+    });
+    expect(result.treasuryTransaction).toMatchObject({
+      accountId: account.id,
+      txnType: 'CASH_OUT',
+      amountSigned: '-120.0000',
+      balanceAfter: '0.0000',
+      refType: 'PAYMENT',
+      refId: result.payment.id,
+      reversesTransactionId: posted.treasuryTransaction.id,
+      createdBy: actor.userId,
+    });
+    expect(await readAccountBalance(account.id)).toBe('0.0000');
+    expect(await readPartyBalance(customerId)).toBe('0.0000');
+
+    const invoice = await db.query<InvoiceRow>(
+      'SELECT paid_amount FROM sales_invoices WHERE id = $1',
+      [invoiceId],
+    );
+    expect(requireRow(invoice.rows, 'reversed invoice').paid_amount).toBe('0.0000');
+
+    const mirrored = await db.query<AllocationRow>(
+      `SELECT allocated_amount, invoice_type, invoice_id
+         FROM payment_allocations
+        WHERE payment_id = $1`,
+      [result.payment.id],
+    );
+    expect(mirrored.rows).toEqual([
+      {
+        allocated_amount: '60.0000',
+        invoice_type: 'SALES',
+        invoice_id: invoiceId,
+      },
+    ]);
+
+    const audit = await db.query<QueryResultRow>(
+      `SELECT action, user_id, entity_id::text AS entity_id, new_values
+         FROM audit_logs
+        WHERE entity_type = 'payment' AND action = 'PAYMENT_REVERSAL'`,
+    );
+    expect(requireRow(audit.rows, 'payment reversal audit')).toMatchObject({
+      action: 'PAYMENT_REVERSAL',
+      user_id: actor.userId,
+      entity_id: result.payment.id,
+    });
+
+    await expect(
+      treasuryService.reversePayment(payment.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+    await expect(
+      treasuryService.reversePayment(result.payment.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+  });
+
+  it('reverses a posted expense with an opposite ledger entry and audit', async () => {
+    const account = await treasuryService.createFinancialAccount({
+      code: 'CASH1',
+      nameAr: 'Cash',
+      type: 'CASH',
+    });
+    const funding = await treasuryService.createPayment({
+      direction: 'IN',
+      accountId: account.id,
+      amount: '100',
+      createdBy: actor.userId,
+    });
+    await treasuryService.postPayment(funding.id);
+    const expense = await treasuryService.createExpense({
+      accountId: account.id,
+      category: 'RENT',
+      amount: '30',
+      createdBy: actor.userId,
+    });
+    const posted = await treasuryService.postExpense(expense.id);
+
+    const result = await treasuryService.reverseExpense(expense.id, {
+      createdBy: actor.userId,
+    });
+
+    expect(result.expense).toMatchObject({
+      accountId: account.id,
+      category: 'RENT',
+      amount: '30.0000',
+      status: 'POSTED',
+      reversesExpenseId: expense.id,
+    });
+    expect(result.treasuryTransaction).toMatchObject({
+      accountId: account.id,
+      txnType: 'CASH_IN',
+      amountSigned: '30.0000',
+      balanceAfter: '100.0000',
+      refType: 'EXPENSE',
+      refId: result.expense.id,
+      reversesTransactionId: posted.treasuryTransaction.id,
+      createdBy: actor.userId,
+    });
+    expect(await readAccountBalance(account.id)).toBe('100.0000');
+
+    const audit = await db.query<CountRow>(
+      `SELECT count(*)::int AS count FROM audit_logs
+        WHERE entity_type = 'expense' AND action = 'EXPENSE_REVERSAL'`,
+    );
+    expect(requireRow(audit.rows, 'expense reversal audit').count).toBe(1);
+
+    await expect(
+      treasuryService.reverseExpense(expense.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+    await expect(
+      treasuryService.reverseExpense(result.expense.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+  });
+
+  it('rejects reversing an inbound payment when the account cannot fund the refund', async () => {
+    const account = await treasuryService.createFinancialAccount({
+      code: 'CASH1',
+      nameAr: 'Cash',
+      type: 'CASH',
+    });
+    const receipt = await treasuryService.createPayment({
+      direction: 'IN',
+      accountId: account.id,
+      amount: '100',
+      createdBy: actor.userId,
+    });
+    await treasuryService.postPayment(receipt.id);
+    const expense = await treasuryService.createExpense({
+      accountId: account.id,
+      category: 'RENT',
+      amount: '80',
+      createdBy: actor.userId,
+    });
+    await treasuryService.postExpense(expense.id);
+
+    await expect(
+      treasuryService.reversePayment(receipt.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(InsufficientBalanceException);
+    expect(await readAccountBalance(account.id)).toBe('20.0000');
+    const reversals = await db.query<CountRow>(
+      'SELECT count(*)::int AS count FROM payments WHERE reverses_payment_id = $1',
+      [receipt.id],
+    );
+    expect(requireRow(reversals.rows, 'reversals').count).toBe(0);
+  });
 });
