@@ -90,3 +90,15 @@ export interface FefoAllocationResult {
   allocatedQty: string;
   allocations: FefoAllocation[];
 }
+
+export interface SalesReturnInboundInput {
+  warehouseId: string;
+  itemId: string;
+  originalBatchId: string;
+  quantity: string;
+  unitCost: string;
+  fallbackBatchNumber: string;
+  refId: string;
+  sourceLineId?: string;
+  createdBy?: string;
+}

@@ -47,6 +47,8 @@ export interface SalesInvoiceItemBatchRecord {
 export interface SalesAllocationDetail extends SalesInvoiceItemBatchRecord {
   itemId: string;
   salesInvoiceId: string;
+  salesInvoiceItemBaseQty: string;
+  salesInvoiceItemLineTotal: string;
 }
 
 export interface SalesReturnRecord {

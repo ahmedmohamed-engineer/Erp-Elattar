@@ -311,6 +311,133 @@ describe('InventoryService', () => {
     });
   });
 
+  describe('recordSalesReturnInbound', () => {
+    const dto = {
+      warehouseId,
+      itemId,
+      originalBatchId: batchAId,
+      quantity: '5',
+      unitCost: '5',
+      fallbackBatchNumber: 'SR-1-L1',
+      refId: invoiceId,
+      sourceLineId: '0b9c1e5a-8888-4888-8888-888888888888',
+      createdBy: userId,
+    };
+
+    function returnMovement(batchId: string, overrides: Partial<StockMovementRecord> = {}) {
+      return stockMovement({
+        id: '31',
+        batchId,
+        movementType: 'SALES_RETURN_IN',
+        refType: 'SALES_RETURN',
+        refId: invoiceId,
+        qtyChange: '5.000000',
+        costSnapshot: '5.000000',
+        balanceAfter: '5.000000',
+        sourceLineId: dto.sourceLineId,
+        ...overrides,
+      });
+    }
+
+    it('restores an active, unexpired original batch without creating a new batch', async () => {
+      repository.lockBatchForUpdate.mockResolvedValue({ ...batchA, expiryDate: null });
+      repository.insertStockMovement.mockResolvedValue(returnMovement(batchAId));
+
+      await service.recordSalesReturnInbound(dto);
+
+      expect(repository.lockBatchForUpdate).toHaveBeenCalledWith(
+        batchAId,
+        transactionRunner.client,
+      );
+      expect(repository.insertBatch).not.toHaveBeenCalled();
+      expect(repository.insertStockMovement).toHaveBeenCalledWith(
+        {
+          warehouseId,
+          itemId,
+          batchId: batchAId,
+          movementType: 'SALES_RETURN_IN',
+          refType: 'SALES_RETURN',
+          refId: invoiceId,
+          qtyChange: '5.000000',
+          costSnapshot: '5.000000',
+          balanceAfter: '5.000000',
+          createdBy: userId,
+          sourceLineId: dto.sourceLineId,
+          reversesMovementId: null,
+        },
+        transactionRunner.client,
+      );
+    });
+
+    it.each(['QUARANTINED', 'DEPLETED', 'DISPOSED'] as const)(
+      'falls back to a new batch when the original is %s',
+      async (status) => {
+        repository.lockBatchForUpdate.mockResolvedValue({ ...batchA, status });
+        repository.insertBatch.mockResolvedValue({
+          ...batchA,
+          id: batchBId,
+          batchNumber: dto.fallbackBatchNumber,
+          initialQty: '5.000000',
+          remainingQty: '5.000000',
+          productionDate: null,
+          expiryDate: null,
+        });
+        repository.insertStockMovement.mockResolvedValue(returnMovement(batchBId));
+
+        await service.recordSalesReturnInbound(dto);
+
+        expect(repository.insertBatch).toHaveBeenCalledWith(
+          {
+            warehouseId,
+            itemId,
+            batchNumber: dto.fallbackBatchNumber,
+            unitCost: '5.000000',
+            initialQty: '5.000000',
+            remainingQty: '0.000000',
+            productionDate: null,
+            expiryDate: null,
+          },
+          transactionRunner.client,
+        );
+        expect(repository.insertStockMovement).toHaveBeenCalledWith(
+          expect.objectContaining({ batchId: batchBId, costSnapshot: '5.000000' }),
+          transactionRunner.client,
+        );
+      },
+    );
+
+    it('falls back to a new batch when the original batch is expired or missing', async () => {
+      repository.lockBatchForUpdate
+        .mockResolvedValueOnce({ ...batchA, expiryDate: '2000-01-01' })
+        .mockResolvedValueOnce(null);
+      repository.insertBatch.mockResolvedValue({
+        ...batchA,
+        id: batchBId,
+        batchNumber: dto.fallbackBatchNumber,
+        initialQty: '5.000000',
+        remainingQty: '5.000000',
+        productionDate: null,
+        expiryDate: null,
+      });
+      repository.insertStockMovement.mockResolvedValue(returnMovement(batchBId));
+
+      await service.recordSalesReturnInbound(dto);
+      await service.recordSalesReturnInbound(dto);
+
+      expect(repository.insertBatch).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects an original batch that belongs to another warehouse or item', async () => {
+      repository.lockBatchForUpdate.mockResolvedValue({ ...batchA, warehouseId: batchBId });
+
+      await expect(service.recordSalesReturnInbound(dto)).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.insertBatch).not.toHaveBeenCalled();
+      expect(repository.insertStockMovement).not.toHaveBeenCalled();
+    });
+  });
+
   describe('issueStockFefo', () => {
     const dto = {
       warehouseId,
@@ -452,14 +579,24 @@ describe('InventoryService', () => {
   });
 
   describe('reverseMovement', () => {
-    it('appends an opposite-sign REVERSAL_IN movement on the same batch', async () => {
-      repository.findMovementById.mockResolvedValue(stockMovement());
+    const openingMovement = stockMovement({
+      movementType: 'OPENING_BALANCE',
+      refType: 'OPENING_BALANCE',
+      refId: null,
+      qtyChange: '100.000000',
+      balanceAfter: '100.000000',
+    });
+
+    it('appends an opposite-sign REVERSAL_OUT movement on the same batch', async () => {
+      repository.findMovementById.mockResolvedValue(openingMovement);
       repository.findReversalMovementId.mockResolvedValue(null);
       repository.insertStockMovement.mockResolvedValue(
         stockMovement({
           id: '20',
-          movementType: 'REVERSAL_IN',
-          qtyChange: '100.000000',
+          movementType: 'REVERSAL_OUT',
+          refType: 'OPENING_BALANCE',
+          refId: null,
+          qtyChange: '-100.000000',
           reversesMovementId: '1',
         }),
       );
@@ -469,18 +606,18 @@ describe('InventoryService', () => {
       expect(repository.insertStockMovement).toHaveBeenCalledWith(
         expect.objectContaining({
           batchId: batchAId,
-          movementType: 'REVERSAL_IN',
-          qtyChange: '100.000000',
+          movementType: 'REVERSAL_OUT',
+          qtyChange: '-100.000000',
           reversesMovementId: '1',
-          refType: 'SALES_INVOICE',
-          refId: invoiceId,
+          refType: 'OPENING_BALANCE',
+          refId: null,
         }),
         transactionRunner.client,
       );
     });
 
     it('rejects reversing a movement twice', async () => {
-      repository.findMovementById.mockResolvedValue(stockMovement());
+      repository.findMovementById.mockResolvedValue(openingMovement);
       repository.findReversalMovementId.mockResolvedValue('21');
 
       await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
@@ -488,6 +625,19 @@ describe('InventoryService', () => {
       );
       expect(repository.insertStockMovement).not.toHaveBeenCalled();
     });
+
+    it.each(['SALES_OUT', 'PURCHASE_IN', 'SALES_RETURN_IN', 'TRANSFER_OUT'] as const)(
+      'rejects directly reversing document-linked %s movements',
+      async (movementType) => {
+        repository.findMovementById.mockResolvedValue(stockMovement({ movementType }));
+
+        await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
+          DomainValidationException,
+        );
+        expect(repository.findReversalMovementId).not.toHaveBeenCalled();
+        expect(repository.insertStockMovement).not.toHaveBeenCalled();
+      },
+    );
 
     it('rejects reversing a reversal movement', async () => {
       repository.findMovementById.mockResolvedValue(
