@@ -22,4 +22,6 @@ export const environmentValidationSchema = Joi.object({
     then: Joi.string().min(32).required(),
     otherwise: Joi.string().min(1).optional(),
   }),
+  JWT_ISSUER: Joi.string().trim().min(1).default('atara-erp'),
+  JWT_AUDIENCE: Joi.string().trim().min(1).default('atara-erp-api'),
 }).unknown(true);

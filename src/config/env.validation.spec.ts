@@ -42,4 +42,33 @@ describe('environmentValidationSchema', () => {
       }).error,
     ).toBeUndefined();
   });
+
+  it('defaults and validates JWT issuer and audience settings', () => {
+    const defaults = environmentValidationSchema.validate({
+      ...baseEnv,
+      NODE_ENV: 'test',
+    });
+    expect(defaults.error).toBeUndefined();
+    expect(defaults.value).toMatchObject({
+      JWT_ISSUER: 'atara-erp',
+      JWT_AUDIENCE: 'atara-erp-api',
+    });
+
+    expect(
+      environmentValidationSchema.validate({
+        ...baseEnv,
+        NODE_ENV: 'test',
+        JWT_ISSUER: 'custom-issuer',
+        JWT_AUDIENCE: 'custom-audience',
+      }).error,
+    ).toBeUndefined();
+
+    expect(
+      environmentValidationSchema.validate({
+        ...baseEnv,
+        NODE_ENV: 'test',
+        JWT_ISSUER: '',
+      }).error,
+    ).toBeDefined();
+  });
 });

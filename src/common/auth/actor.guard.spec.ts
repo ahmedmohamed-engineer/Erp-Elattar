@@ -1,5 +1,6 @@
 import { ForbiddenException, UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
+import type { ActiveUserService } from '../../modules/auth/services/active-user.service';
 import type { ActorContext } from './actor-context';
 import type { ActorContextService } from './actor-context.service';
 import { ActorGuard } from './actor.guard';
@@ -23,44 +24,57 @@ function createContext(): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function createGuard(metadata: Record<string, unknown>, currentActor?: ActorContext): ActorGuard {
+function createGuard(
+  metadata: Record<string, unknown>,
+  currentActor?: ActorContext,
+  active = true,
+): { guard: ActorGuard; isActive: jest.Mock } {
   const reflector = {
     getAllAndOverride: jest.fn((key: string) => metadata[key]),
   } as unknown as Reflector;
   const actorContextService = {
     get: jest.fn(() => currentActor),
   } as unknown as ActorContextService;
-  return new ActorGuard(reflector, actorContextService);
+  const isActive = jest.fn().mockResolvedValue(active);
+  const activeUserService = { isActive } as unknown as ActiveUserService;
+  const guard = new ActorGuard(reflector, actorContextService, activeUserService);
+  return { guard, isActive };
 }
 
 describe('ActorGuard', () => {
-  it('allows public routes without an actor', () => {
-    const guard = createGuard({ [IS_PUBLIC_KEY]: true });
-    expect(guard.canActivate(createContext())).toBe(true);
+  it('allows public routes without an actor', async () => {
+    const { guard, isActive } = createGuard({ [IS_PUBLIC_KEY]: true });
+    await expect(guard.canActivate(createContext())).resolves.toBe(true);
+    expect(isActive).not.toHaveBeenCalled();
   });
 
-  it('rejects unauthenticated requests with 401', () => {
-    const guard = createGuard({});
-    expect(() => guard.canActivate(createContext())).toThrow(UnauthorizedException);
+  it('rejects unauthenticated requests with 401', async () => {
+    const { guard } = createGuard({});
+    await expect(guard.canActivate(createContext())).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects a @RequireActor route without an actor even when the class is public', () => {
-    const guard = createGuard({ [IS_PUBLIC_KEY]: true, [REQUIRE_ACTOR_KEY]: true });
-    expect(() => guard.canActivate(createContext())).toThrow(UnauthorizedException);
+  it('rejects a @RequireActor route without an actor even when the class is public', async () => {
+    const { guard } = createGuard({ [IS_PUBLIC_KEY]: true, [REQUIRE_ACTOR_KEY]: true });
+    await expect(guard.canActivate(createContext())).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects a missing role with 403', () => {
-    const guard = createGuard({ [ROLES_KEY]: ['admin', 'manager'] }, actor);
-    expect(() => guard.canActivate(createContext())).toThrow(ForbiddenException);
+  it('rejects an inactive or disabled actor with 403', async () => {
+    const { guard } = createGuard({}, actor, false);
+    await expect(guard.canActivate(createContext())).rejects.toThrow(ForbiddenException);
   });
 
-  it('allows an actor holding one of the required roles', () => {
-    const guard = createGuard({ [ROLES_KEY]: ['admin', 'cashier'] }, actor);
-    expect(guard.canActivate(createContext())).toBe(true);
+  it('rejects a missing role with 403', async () => {
+    const { guard } = createGuard({ [ROLES_KEY]: ['admin', 'manager'] }, actor);
+    await expect(guard.canActivate(createContext())).rejects.toThrow(ForbiddenException);
   });
 
-  it('allows an authenticated actor when no roles are required', () => {
-    const guard = createGuard({}, actor);
-    expect(guard.canActivate(createContext())).toBe(true);
+  it('allows an actor holding one of the required roles', async () => {
+    const { guard } = createGuard({ [ROLES_KEY]: ['admin', 'cashier'] }, actor);
+    await expect(guard.canActivate(createContext())).resolves.toBe(true);
+  });
+
+  it('allows an active authenticated actor when no roles are required', async () => {
+    const { guard } = createGuard({}, actor);
+    await expect(guard.canActivate(createContext())).resolves.toBe(true);
   });
 });
