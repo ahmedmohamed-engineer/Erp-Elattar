@@ -69,6 +69,7 @@ describe('Schema invariants (integration)', () => {
       '0004_functions',
       '0005_triggers',
       '0006_stock_movement_allocation_index',
+      '0007_reversals_adjustments',
     ]);
   });
 
@@ -265,8 +266,16 @@ describe('Schema invariants (integration)', () => {
       `INSERT INTO stock_movements
          (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
           cost_snapshot, balance_after, created_by, reverses_movement_id)
-       VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -10, 5, 10, $4, $5::bigint)`,
+       VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -20, 5, 0, $4, $5::bigint)`,
       [warehouseId, item.itemId, movement.batchId, actor.userId, movement.id],
+    );
+
+    await db.query(
+      `INSERT INTO stock_movements
+         (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
+          cost_snapshot, balance_after, created_by)
+       VALUES ($1, $2, $3, 'OPENING_BALANCE', 'OPENING_BALANCE', 20, 5, 20, $4)`,
+      [warehouseId, item.itemId, movement.batchId, actor.userId],
     );
 
     await expect(
@@ -274,7 +283,7 @@ describe('Schema invariants (integration)', () => {
         `INSERT INTO stock_movements
            (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
             cost_snapshot, balance_after, created_by, reverses_movement_id)
-         VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -10, 5, 0, $4, $5::bigint)`,
+         VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -20, 5, 0, $4, $5::bigint)`,
         [warehouseId, item.itemId, movement.batchId, actor.userId, movement.id],
       ),
     ).rejects.toMatchObject({ code: '23505' });

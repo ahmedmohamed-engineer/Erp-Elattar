@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
 import { TransactionsModule } from '../../common/transactions/transactions.module';
 import { IdempotencyModule } from '../../common/idempotency/idempotency.module';
+import { AuditModule } from '../audit/audit.module';
 import { PartiesModule } from '../parties/parties.module';
 import { ProcurementModule } from '../procurement/procurement.module';
 import { SalesModule } from '../sales/sales.module';
@@ -14,6 +15,7 @@ import { TreasuryService } from './services/treasury.service';
     DatabaseModule,
     TransactionsModule,
     IdempotencyModule,
+    AuditModule,
     PartiesModule,
     ProcurementModule,
     SalesModule,

@@ -1,11 +1,11 @@
 # Atara ERP — Database Schema Specification
 
-- **Status:** Proposed for implementation review
-- **Scope:** Phase 1 logical/physical schema for the 29 entities in `erd-1.png` and `unified.mmd`
+- **Status:** Implemented through migration `0007_reversals_adjustments.sql`
+- **Scope:** Phase 1 logical/physical schema for the 29 entities in `erd-1.png` and `unified.mmd`, plus reversal and stock-adjustment extensions
 - **Database:** PostgreSQL 15+
 - **Authority:** This document plus [`../architecture/ARCHITECTURE.md`](../architecture/ARCHITECTURE.md). When this document and the diagrams disagree, the diagram is the current logical model and this document records the required resolution.
 
-> This is a specification only. It does not create migrations, ORM entities, or application code. Every addition marked **“Add”** requires a reviewed migration before implementation.
+> Migrations `0001`–`0007` implement this specification. Fields marked **“Add”** are present in the migration chain; migration `0007` adds payment/expense/allocation reversal links and the auditable stock-adjustment flow.
 
 ---
 
@@ -23,7 +23,7 @@ The model contains 29 tables across seven domains:
 | Auth                   | `roles`, `users`                                                                                                                       |
 | Audit                  | `audit_logs`                                                                                                                           |
 
-The central design is a **batch/layer inventory ledger** with **append-only movement and treasury ledgers**, **immutable posted documents**, **base-UoM-normalized quantities**, and **FEFO allocation**. The principal schema gaps are missing timestamps, missing reversal references, an under-constrained polymorphic payment allocation, missing base-UoM guarantees, and missing idempotency storage. These are resolved below.
+The central design is a **batch/layer inventory ledger** with **append-only movement, treasury, and allocation ledgers**, **immutable posted documents**, **base-UoM-normalized quantities**, **FEFO allocation**, and **one-for-one reversal documents**. The principal schema gaps are missing timestamps, missing reversal references, an under-constrained polymorphic payment allocation, missing base-UoM guarantees, and missing idempotency storage; the migration chain closes them, with the reversal and adjustment extensions completed in migration `0007`.
 
 ---
 
@@ -238,21 +238,21 @@ Rules: a warehouse with stock or posted documents cannot be deleted; deactivate 
 
 This is the concrete **stock layer** table. Each row is one receipt-layer. Multiple receipts of the same supplier lot may create multiple rows.
 
-| Column                | Type          | Null | Notes                                                     |
-| --------------------- | ------------- | ---: | --------------------------------------------------------- |
-| `id`                  | uuid          |   no | PK                                                        |
-| `warehouse_id`        | uuid          |   no | FK `warehouses.id`                                        |
-| `item_id`             | uuid          |   no | FK `items.id`                                             |
-| `batch_number`        | varchar(128)  |   no | Required; **not globally unique**                         |
-| `unit_cost`           | numeric(18,6) |   no | Effective base-unit cost; `>= 0`; immutable after posting |
-| `initial_qty`         | numeric(18,6) |   no | `>= 0`; immutable after posting                           |
-| `remaining_qty`       | numeric(18,6) |   no | `>= 0`; `<= initial_qty`; only changed with a movement    |
-| `production_date`     | date          |  yes |                                                           |
-| `expiry_date`         | date          |  yes | `>= production_date` when both present                    |
-| `status`              | enum          |   no | See §7                                                    |
-| **Add** `received_at` | timestamptz   |   no | Receipt time; FEFO tiebreaker; default `now()`            |
-| **Add** `created_at`  | timestamptz   |   no |                                                           |
-| **Add** `updated_at`  | timestamptz   |   no |                                                           |
+| Column                | Type          | Null | Notes                                                                                |
+| --------------------- | ------------- | ---: | ------------------------------------------------------------------------------------ |
+| `id`                  | uuid          |   no | PK                                                                                   |
+| `warehouse_id`        | uuid          |   no | FK `warehouses.id`                                                                   |
+| `item_id`             | uuid          |   no | FK `items.id`                                                                        |
+| `batch_number`        | varchar(128)  |   no | Required; **not globally unique**                                                    |
+| `unit_cost`           | numeric(18,6) |   no | Effective base-unit cost; `>= 0`; immutable after posting                            |
+| `initial_qty`         | numeric(18,6) |   no | `>= 0`; immutable after posting                                                      |
+| `remaining_qty`       | numeric(18,6) |   no | `>= 0`; may exceed `initial_qty` after `ADJUSTMENT_IN`; only changed with a movement |
+| `production_date`     | date          |  yes |                                                                                      |
+| `expiry_date`         | date          |  yes | `>= production_date` when both present                                               |
+| `status`              | enum          |   no | See §7                                                                               |
+| **Add** `received_at` | timestamptz   |   no | Receipt time; FEFO tiebreaker; default `now()`                                       |
+| **Add** `created_at`  | timestamptz   |   no |                                                                                      |
+| **Add** `updated_at`  | timestamptz   |   no |                                                                                      |
 
 Rules:
 
@@ -260,7 +260,7 @@ Rules:
 - A layer is eligible for FEFO only when `status = 'ACTIVE'`, `remaining_qty > 0`, and it is not expired. Expired or quarantined layers require an explicit override.
 - `initial_qty` and `unit_cost` are immutable once the receiving document is posted.
 - `remaining_qty` is a materialized balance; the append-only `stock_movements` ledger is the audit source of truth. The row is locked with `FOR UPDATE` before any change.
-- Additions to stock must create a new layer; do not increase `initial_qty` of an existing posted layer.
+- Purchase/receipt additions create a new layer; do not increase `initial_qty` of an existing posted layer. Controlled `ADJUSTMENT_IN` movements may raise `remaining_qty` above `initial_qty` on the same layer through the ledger. Migration `0007` removes the old `remaining_qty <= initial_qty` table check and trigger guard while retaining `remaining_qty >= 0`.
 - When an item is not externally lot-tracked, generate an internal lot code; do not leave `batch_number` null.
 - Indexes: FEFO index in §10; `(warehouse_id, item_id, status)`.
 
@@ -291,7 +291,8 @@ Rules:
 - `movement_type` determines the sign convention; `qty_change` must agree with it.
 - `INSERT` and `SELECT` only. `UPDATE` and `DELETE` are denied by role permissions and triggers.
 - Unique posting guard: `(ref_type, ref_id, source_line_id, movement_type, batch_id)` where `source_line_id IS NOT NULL`. Reversals are linked with `reverses_movement_id` and must not reuse the original key.
-- `STOCK_ADJUSTMENT` is reserved for a dedicated auditable adjustment flow; until one exists, do not expose free-form stock adjustments.
+- `STOCK_ADJUSTMENT` is restricted to the controlled adjustment flow: `ADJUSTMENT_IN`/`ADJUSTMENT_OUT`, `source_line_id IS NULL`, and a matching `audit_logs` row (`entity_type = 'stock_adjustment'`, `action = 'STOCK_ADJUSTMENT'`, same actor/entity id, and matching batch/item/warehouse/movement/qty plus non-empty reason). See §9.6.
+- `REVERSAL_IN`/`REVERSAL_OUT` rows must set `reverses_movement_id`, must use the same batch, must have the exact opposite sign and quantity of the original, and cannot target another reversal; non-reversal types cannot set `reverses_movement_id`. The `balance_after` trigger computes the locked layer balance and rejects negative stock.
 - `ref_type + ref_id` is polymorphic and is validated by trigger against the allowlist in §9.5.
 - Indexes: `(batch_id, created_at DESC)`, `(item_id, warehouse_id, created_at DESC)`, `(ref_type, ref_id)`, `(reverses_movement_id)`.
 
@@ -635,74 +636,78 @@ Rules:
 
 ### 5.23 `payments`
 
-| Column               | Type          | Null | Notes                                                                  |
-| -------------------- | ------------- | ---: | ---------------------------------------------------------------------- |
-| `id`                 | uuid          |   no | PK                                                                     |
-| `doc_no`             | varchar(32)   |   no | Unique                                                                 |
-| `direction`          | enum          |   no | `IN` (receipt) or `OUT` (payment)                                      |
-| `party_id`           | uuid          |  yes | FK `parties.id`; required for invoice allocations except walk-in sales |
-| `account_id`         | uuid          |   no | FK `financial_accounts.id`                                             |
-| `amount`             | numeric(18,4) |   no | `> 0`                                                                  |
-| `payment_date`       | date          |   no |                                                                        |
-| `status`             | enum          |   no | `DRAFT` or `POSTED`                                                    |
-| `created_by`         | uuid          |   no | FK `users.id`                                                          |
-| **Add** `posted_at`  | timestamptz   |  yes |                                                                        |
-| **Add** `notes`      | text          |  yes |                                                                        |
-| **Add** `created_at` | timestamptz   |   no |                                                                        |
-| **Add** `updated_at` | timestamptz   |   no |                                                                        |
+| Column                        | Type          | Null | Notes                                                                  |
+| ----------------------------- | ------------- | ---: | ---------------------------------------------------------------------- |
+| `id`                          | uuid          |   no | PK                                                                     |
+| `doc_no`                      | varchar(32)   |   no | Unique                                                                 |
+| `direction`                   | enum          |   no | `IN` (receipt) or `OUT` (payment)                                      |
+| `party_id`                    | uuid          |  yes | FK `parties.id`; required for invoice allocations except walk-in sales |
+| `account_id`                  | uuid          |   no | FK `financial_accounts.id`                                             |
+| `amount`                      | numeric(18,4) |   no | `> 0`                                                                  |
+| `payment_date`                | date          |   no |                                                                        |
+| `status`                      | enum          |   no | `DRAFT` or `POSTED`                                                    |
+| `created_by`                  | uuid          |   no | FK `users.id`                                                          |
+| **Add** `posted_at`           | timestamptz   |  yes |                                                                        |
+| **Add** `notes`               | text          |  yes |                                                                        |
+| **Add** `created_at`          | timestamptz   |   no |                                                                        |
+| **Add** `updated_at`          | timestamptz   |   no |                                                                        |
+| **Add** `reverses_payment_id` | uuid          |  yes | Self-FK `payments.id`; one reversal per payment (partial unique index) |
 
 Rules:
 
 - `IN` increases the account; `OUT` decreases it.
 - A posted payment is immutable.
 - The sum of allocations must be `<= amount`; unallocated amounts are advances.
-- Payment reversal/refund and allocation-reversal semantics are not modeled in the Phase 1 ERD; see §14 before implementing them.
-- Indexes: `(party_id, payment_date)`, `(account_id, payment_date)`, `(status, payment_date)`.
+- Migration `0007` models payment reversal as a new opposite-direction payment linked by `reverses_payment_id`. It must match the original account, party (including null walk-in party), and amount, must not reverse a reversal, and can occur at most once. Posting the reversal appends an opposite linked treasury transaction, replenishes/refunds the account (an outbound reversal payment still requires sufficient account balance), reverses allocations, restores invoice `paid_amount`, and adjusts party balance in one transaction. Exposed as `POST /treasury/payments/:paymentId/reverse`.
+- Indexes: `(party_id, payment_date)`, `(account_id, payment_date)`, `(status, payment_date)`, `(reverses_payment_id)` partial unique.
 
 ### 5.24 `payment_allocations`
 
-| Column             | Type          | Null | Notes                                        |
-| ------------------ | ------------- | ---: | -------------------------------------------- |
-| `id`               | uuid          |   no | PK                                           |
-| `payment_id`       | uuid          |   no | FK `payments.id`                             |
-| `invoice_type`     | enum          |   no | `SALES` or `PURCHASE`                        |
-| `invoice_id`       | uuid          |   no | Polymorphic; **no FK**; validated by trigger |
-| `allocated_amount` | numeric(18,4) |   no | `> 0`                                        |
-| `created_at`       | timestamptz   |   no |                                              |
+| Column                           | Type          | Null | Notes                                                                             |
+| -------------------------------- | ------------- | ---: | --------------------------------------------------------------------------------- |
+| `id`                             | uuid          |   no | PK                                                                                |
+| `payment_id`                     | uuid          |   no | FK `payments.id`                                                                  |
+| `invoice_type`                   | enum          |   no | `SALES` or `PURCHASE`                                                             |
+| `invoice_id`                     | uuid          |   no | Polymorphic; **no FK**; validated by trigger                                      |
+| `allocated_amount`               | numeric(18,4) |   no | `> 0`                                                                             |
+| `created_at`                     | timestamptz   |   no |                                                                                   |
+| **Add** `reverses_allocation_id` | uuid          |  yes | Self-FK `payment_allocations.id`; partial unique, set only on reversal allocation |
 
 Rules:
 
 - Unique `(payment_id, invoice_type, invoice_id)`.
-- `invoice_type = 'SALES'` requires the payment direction `IN`; `PURCHASE` requires `OUT`.
+- `payment_allocations` is append-only: `UPDATE` and `DELETE` are rejected by trigger, and new allocations cannot be added to a `POSTED` payment. Reversal allocations mirror the original allocation exactly (same invoice type/id and amount) and are paid by the payment that reverses the original payment.
+- `invoice_type = 'SALES'` requires the payment direction `IN`; `PURCHASE` requires `OUT`. For reversal allocations the effective direction is the reversal payment’s opposite direction.
 - The invoice must exist in the corresponding table and be `POSTED`.
 - When both payment and invoice have a party, they must match. A walk-in sales invoice and a null-party payment may match only when the invoice’s customer is null.
 - `sum(allocated_amount)` for one payment must not exceed `payments.amount`.
-- The invoice’s `paid_amount` is updated atomically by the payment-posting service; the allocation row is the source of truth.
-- Indexes: `(invoice_type, invoice_id)`, `payment_id`.
+- The invoice’s `paid_amount` is updated atomically by the payment-posting/allocation service; reversal restores it via procurement/sales services and enforces it does not go below zero. The allocation rows are the source of truth.
+- Indexes: `(invoice_type, invoice_id)`, `payment_id`, `(reverses_allocation_id)` partial unique.
 
 ### 5.25 `expenses`
 
-| Column               | Type          | Null | Notes                                |
-| -------------------- | ------------- | ---: | ------------------------------------ |
-| `id`                 | uuid          |   no | PK                                   |
-| `doc_no`             | varchar(32)   |   no | Unique                               |
-| `account_id`         | uuid          |   no | FK `financial_accounts.id`           |
-| `category`           | varchar(100)  |   no | Operational category only; non-empty |
-| `amount`             | numeric(18,4) |   no | `> 0`                                |
-| `expense_date`       | date          |   no |                                      |
-| `status`             | enum          |   no | `DRAFT` or `POSTED`                  |
-| `created_by`         | uuid          |   no | FK `users.id`                        |
-| **Add** `posted_at`  | timestamptz   |  yes |                                      |
-| **Add** `notes`      | text          |  yes |                                      |
-| **Add** `created_at` | timestamptz   |   no |                                      |
-| **Add** `updated_at` | timestamptz   |   no |                                      |
+| Column                        | Type          | Null | Notes                                                                  |
+| ----------------------------- | ------------- | ---: | ---------------------------------------------------------------------- |
+| `id`                          | uuid          |   no | PK                                                                     |
+| `doc_no`                      | varchar(32)   |   no | Unique                                                                 |
+| `account_id`                  | uuid          |   no | FK `financial_accounts.id`                                             |
+| `category`                    | varchar(100)  |   no | Operational category only; non-empty                                   |
+| `amount`                      | numeric(18,4) |   no | `> 0`                                                                  |
+| `expense_date`                | date          |   no |                                                                        |
+| `status`                      | enum          |   no | `DRAFT` or `POSTED`                                                    |
+| `created_by`                  | uuid          |   no | FK `users.id`                                                          |
+| **Add** `posted_at`           | timestamptz   |  yes |                                                                        |
+| **Add** `notes`               | text          |  yes |                                                                        |
+| **Add** `created_at`          | timestamptz   |   no |                                                                        |
+| **Add** `updated_at`          | timestamptz   |   no |                                                                        |
+| **Add** `reverses_expense_id` | uuid          |  yes | Self-FK `expenses.id`; one reversal per expense (partial unique index) |
 
 Rules:
 
 - Expenses are operational and must never be capitalized into inventory.
 - Posting decreases the account and inserts a treasury transaction.
-- Posted expenses are immutable. Expense reversal/correction semantics are not modeled in the Phase 1 ERD; see §14.
-- Index `(account_id, expense_date)`, `(status, expense_date)`.
+- Posted expenses are immutable. Migration `0007` models expense reversal as a new posted expense linked by `reverses_expense_id`, matching the original account and amount, not reversing a reversal, and at most once. Reversal posts an opposite linked treasury transaction (`CASH_IN`) and records an audit row. Exposed as `POST /treasury/expenses/:expenseId/reverse`.
+- Index `(account_id, expense_date)`, `(status, expense_date)`, `(reverses_expense_id)` partial unique.
 
 ### 5.26 `treasury_transactions`
 
@@ -726,7 +731,7 @@ Rules:
 
 - `INSERT` and `SELECT` only; no `UPDATE`/`DELETE`.
 - `balance_after` is the account balance after this transaction. The service locks the account row before computing it.
-- Unique `(ref_type, ref_id, source_line_id, txn_type)` where applicable; reversal rows use `reverses_transaction_id`.
+- Unique `(ref_type, ref_id, source_line_id, txn_type)` where applicable; reversal rows use `reverses_transaction_id`. A payment/expense reversal transaction must reverse the original row exactly on the same account, and reversal transactions cannot themselves be reversed.
 - `ACCOUNT_TRANSFER` and `MANUAL_ADJUSTMENT` are reserved until a dedicated transfer/adjustment record exists; do not expose them as free-form transaction types.
 - Polymorphic `ref_type/ref_id` is validated by trigger (§9.5).
 - Indexes: `(account_id, created_at DESC)`, `(ref_type, ref_id)`, `(reverses_transaction_id)`.
@@ -766,22 +771,23 @@ Rules: users are never hard-deleted while referenced by documents or ledgers; de
 
 ### 5.29 `audit_logs`
 
-| Column        | Type            | Null | Notes                                               |
-| ------------- | --------------- | ---: | --------------------------------------------------- |
-| `id`          | bigint identity |   no | PK                                                  |
-| `user_id`     | uuid            |  yes | Actor; **no FK** to preserve history                |
-| `action`      | varchar(64)     |   no | e.g. `CREATE`, `UPDATE`, `POST`, `REVERSE`, `LOGIN` |
-| `entity_type` | varchar(64)     |   no | Logical table/domain name                           |
-| `entity_id`   | text            |   no | String form of the entity key                       |
-| `old_values`  | jsonb           |  yes | Redacted                                            |
-| `new_values`  | jsonb           |  yes | Redacted                                            |
-| `ip_address`  | inet            |  yes |                                                     |
-| `created_at`  | timestamptz     |   no |                                                     |
+| Column        | Type            | Null | Notes                                                                                                           |
+| ------------- | --------------- | ---: | --------------------------------------------------------------------------------------------------------------- |
+| `id`          | bigint identity |   no | PK                                                                                                              |
+| `user_id`     | uuid            |  yes | Actor; **no FK** to preserve history                                                                            |
+| `action`      | varchar(64)     |   no | e.g. `CREATE`, `UPDATE`, `POST`, `REVERSE`, `LOGIN`, `PAYMENT_REVERSAL`, `EXPENSE_REVERSAL`, `STOCK_ADJUSTMENT` |
+| `entity_type` | varchar(64)     |   no | Logical table/domain name                                                                                       |
+| `entity_id`   | text            |   no | String form of the entity key                                                                                   |
+| `old_values`  | jsonb           |  yes | Redacted                                                                                                        |
+| `new_values`  | jsonb           |  yes | Redacted                                                                                                        |
+| `ip_address`  | inet            |  yes |                                                                                                                 |
+| `created_at`  | timestamptz     |   no |                                                                                                                 |
 
 Rules:
 
 - Append-only; `INSERT` and `SELECT` only.
 - No FK on `user_id`: a user deletion/anonymization must not rewrite history.
+- Payment, expense, and stock-adjustment operations insert their audit row through the caller’s transaction client so the audit and business changes commit or roll back together. Stock-adjustment audit rows are also the authoritative reference checked by the stock-movement trigger.
 - Never store passwords, hashes, tokens, or full payment account secrets in `old_values`/`new_values`; use redaction.
 - Indexes: `(entity_type, entity_id, created_at DESC)`, `(user_id, created_at DESC)`, `(action, created_at DESC)`.
 - Optional monthly partitioning is allowed when volume requires it; partitioning must not change the logical contract.
@@ -942,15 +948,15 @@ A deferred trigger or transactional service check must guarantee the base row ex
 - Posted documents (`purchase_invoices`, `sales_invoices`, `purchase_returns`, `sales_returns`, `stock_transfers`, `repack_orders`, `payments`, `expenses`) reject updates/deletes to business fields after `posted_at`.
 - `posted_at` must be null for `DRAFT` and non-null for `POSTED` on every posting document.
 - Allowed post-posting changes are limited to derived balances (`paid_amount`, `current_balance`, `remaining_qty`) through their approved flows.
-- Corrections are new documents/ledger rows. Original rows remain intact. Transfer and repack reversals use their `reverses_*_id` self-FK; invoice corrections use returns/credit documents. Payment/expense reversal needs a separate design (see §14).
-- `stock_movements` and `treasury_transactions` are append-only. Their database roles must not have `UPDATE`/`DELETE`.
-- Triggers or role grants must reject mutation even if application code is bypassed.
+- Corrections are new documents/ledger rows. Original rows remain intact. Transfer and repack reversals use their `reverses_*_id` self-FK; invoice corrections use returns/credit documents. Since migration `0007`, payment and expense reversals use `reverses_payment_id`/`reverses_expense_id` and mirrored allocation reversals (`reverses_allocation_id`).
+- `stock_movements`, `treasury_transactions`, and since migration `0007` `payment_allocations` are append-only. Posted-payment allocations cannot be added later; database roles must deny `UPDATE`/`DELETE` and triggers enforce it even if application code is bypassed.
+- Every reversal is single-level: a reversal payment, expense, allocation, stock movement, or treasury transaction cannot be reversed again; a unique partial index on the self-FK enforces one reversal per original row.
 
 ### 9.2 Stock movement consistency
 
 - Every `stock_movements` row locks its `inventory_batches` row before insert/update of `remaining_qty`.
 - `balance_after` must equal the locked layer’s prior `remaining_qty + qty_change`.
-- `remaining_qty >= 0`; `remaining_qty <= initial_qty`.
+- `remaining_qty >= 0`. The old `remaining_qty <= initial_qty` upper bound was removed by migration `0007` so controlled positive adjustments can increase stock on an existing layer; `initial_qty` remains immutable.
 - `warehouse_id` and `item_id` must match the referenced batch.
 - The movement’s `movement_type` and sign must agree:
 
@@ -991,16 +997,19 @@ Expired/quarantined stock is not allocated without an explicit override permissi
 
 ### 9.4 Posting flows
 
-| Document         | Posting effects                                                                                                                                                                  |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Purchase invoice | Create/activate layers; insert `PURCHASE_IN`; set line `batch_id` and costs; update party payable; set `posted_at`.                                                              |
-| Purchase return  | Insert `PURCHASE_RETURN_OUT`; reduce layer; reverse the original effective base cost and adjust payable/party balance.                                                           |
-| Sales invoice    | FEFO allocate; insert `SALES_OUT`; insert item-batch rows; compute `total_cogs`; update party receivable.                                                                        |
-| Sales return     | Insert `SALES_RETURN_IN`; restock to an existing/new layer; reverse receivable/revenue; reverse COGS at the original item-batch unit cost without mutating the original invoice. |
-| Stock transfer   | Insert `TRANSFER_OUT` then `TRANSFER_IN`; create destination layer if needed; no cost change.                                                                                    |
-| Repack           | Consume input layers (`REPACK_OUT`), create output layers (`REPACK_IN`), post `REPACK_WASTE` if input base qty exceeds output base qty; allocate cost.                           |
-| Payment          | Lock account; insert treasury transaction; update account balance; update allocated invoices’ `paid_amount`; update party balance.                                               |
-| Expense          | Lock account; insert treasury transaction; update account balance.                                                                                                               |
+| Document         | Posting effects                                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Purchase invoice | Create/activate layers; insert `PURCHASE_IN`; set line `batch_id` and costs; update party payable; set `posted_at`.                                                                                                                                                                                                                                         |
+| Purchase return  | Insert `PURCHASE_RETURN_OUT`; reduce layer; reverse the original effective base cost and adjust payable/party balance.                                                                                                                                                                                                                                      |
+| Sales invoice    | FEFO allocate; insert `SALES_OUT`; insert item-batch rows; compute `total_cogs`; update party receivable.                                                                                                                                                                                                                                                   |
+| Sales return     | Insert `SALES_RETURN_IN`; restock to an existing/new layer; reverse receivable/revenue; reverse COGS at the original item-batch unit cost without mutating the original invoice.                                                                                                                                                                            |
+| Stock transfer   | Insert `TRANSFER_OUT` then `TRANSFER_IN`; create destination layer if needed; no cost change.                                                                                                                                                                                                                                                               |
+| Repack           | Consume input layers (`REPACK_OUT`), create output layers (`REPACK_IN`), post `REPACK_WASTE` if input base qty exceeds output base qty; allocate cost.                                                                                                                                                                                                      |
+| Payment          | Lock account; insert treasury transaction; update account balance; update allocated invoices’ `paid_amount`; update party balance.                                                                                                                                                                                                                          |
+| Expense          | Lock account; insert treasury transaction; update account balance.                                                                                                                                                                                                                                                                                          |
+| Payment reversal | Under the original payment lock: create an opposite-direction linked payment, mirror its allocations with `reverses_allocation_id`, reverse procurement/sales invoice `paid_amount`, insert an opposite linked treasury transaction, adjust account and party balance, mark reversal `POSTED`, and write a `PAYMENT_REVERSAL` audit row in one transaction. |
+| Expense reversal | Under the original expense lock: create a linked expense, insert an opposite `CASH_IN` treasury transaction, update account balance, mark the reversal `POSTED`, and write an `EXPENSE_REVERSAL` audit row in one transaction.                                                                                                                              |
+| Stock adjustment | Lock the batch; validate warehouse/item/batch ownership and UoM conversion; compute the signed quantity and balance; write a `STOCK_ADJUSTMENT` audit row with reason and quantities; insert the `ADJUSTMENT_IN`/`ADJUSTMENT_OUT` movement whose `STOCK_ADJUSTMENT` reference must match that audit row.                                                    |
 
 For `repack_order_lines`, `batch_id` is nullable for output lines while the order is `DRAFT`; it becomes required when `POSTED`. This is the only intended nullability exception in that column.
 
@@ -1013,9 +1022,19 @@ For `repack_order_lines`, `batch_id` is nullable for output lines while the orde
 - For `PURCHASE_INVOICE`/`SALES_INVOICE`/returns/transfers/repack/payment/expense, the document must be `POSTED` at the time the ledger row is committed.
 - `OPENING_BALANCE` and `MANUAL_ADJUSTMENT` may allow a null `ref_id` only when the corresponding business flow records an auditable source; otherwise require an id.
 - `payment_allocations` must enforce invoice type, document status, party compatibility, direction, and amount as in §5.24.
+- `STOCK_ADJUSTMENT` movements require a matching audit row as described in §9.6; the trigger compares batch, item, warehouse, movement type, signed `qty_change`, actor, and a non-empty reason.
 - Truncation/deletion of a referenced document must be blocked by the normal FK or by the trigger; posted documents cannot be deleted anyway.
 
-### 9.6 Financial rules
+### 9.6 Implemented reversal and adjustment flows (migration `0007`)
+
+- **Payment reversal:** `POST /treasury/payments/:paymentId/reverse` (optional `createdBy` fallback; `notes`) reverses a `POSTED`, not-yet-reversed payment exactly once. The schema adds `payments.reverses_payment_id` (self-FK, non-self check, partial unique index), `expenses.reverses_expense_id`, and `payment_allocations.reverses_allocation_id`. Reversal validation triggers require a posted original, opposite direction for payments, same account/amount (and party for payments), no reversal-of-reversal, mirrored allocations, and only allocations on the matching reversal payment.
+- **Expense reversal:** `POST /treasury/expenses/:expenseId/reverse` (optional `createdBy` fallback; `notes`) reverses a `POSTED`, not-yet-reversed expense exactly once with the same account and amount, inserting the linked `CASH_IN` treasury row.
+- **Stock adjustment:** `POST /inventory/stock/adjustments` accepts `warehouseId`, `itemId`, `batchId`, `movementType` (`ADJUSTMENT_IN` or `ADJUSTMENT_OUT`), positive decimal `quantity`, optional `uomId` for base-UoM conversion, non-empty `reason`, and optional `createdBy` fallback. The service locks the batch, verifies warehouse/item ownership, rejects negative resulting stock, writes the audit row first, then inserts the movement. `ADJUSTMENT_OUT` is bounded by current batch balance; `ADJUSTMENT_IN` may take `remaining_qty` above `initial_qty`.
+- **Actor and audit:** Reversal and adjustment endpoints use the transactional actor context when present, falling back to an optional DTO `createdBy`; newly added reversal DTOs make `createdBy` optional. Audit rows are inserted through the same transaction client. Audit entity types/actions are `payment`/`PAYMENT_REVERSAL`, `expense`/`EXPENSE_REVERSAL`, and `stock_adjustment`/`STOCK_ADJUSTMENT`.
+- **Append-only enforcement:** `payment_allocations` rejects `UPDATE`/`DELETE` and rejects inserts once the owning payment is `POSTED`; reversal allocations are inserted while the new reversal payment is still a draft and before it is marked posted. Stock movements and treasury transactions remain insert-only, with single-level reversal links.
+- **Reference integrity:** `validate_stock_movement_ref()` requires posted source documents for purchase/sales/returns/transfers/repacks and validates stock-adjustment references against the matching audit row. `apply_stock_movement()` validates signs, reversal links, and locked batch balance atomically.
+
+### 9.7 Financial rules
 
 - `total_amount`, `paid_amount`, `amount`, `allocated_amount`, `line_total`, `line_cogs`, `current_balance`, and `amount_signed` are `numeric`, never float.
 - `paid_amount <= total_amount` on invoices.
@@ -1025,19 +1044,19 @@ For `repack_order_lines`, `batch_id` is nullable for output lines while the orde
 - `parties.current_balance` and `financial_accounts.current_balance` are materialized; they must be updated in the same transaction as the ledger insert and must be lock-protected.
 - No tax, discount, FX, or multi-currency columns exist in Phase 1. Do not invent them in line tables; add them as a separate approved schema change.
 
-### 9.7 Quantity constraints
+### 9.8 Quantity constraints
 
 - `base_qty > 0` on all document lines.
 - `entered_qty > 0` on all document lines.
 - `qty_change <> 0`.
-- `remaining_qty >= 0` and `remaining_qty <= initial_qty`.
+- `remaining_qty >= 0`; positive adjustments may make `remaining_qty > initial_qty`.
 - `conversion_factor > 0`.
 - `allocated_amount > 0`.
 - `unit_price`, `unit_sell_price`, `unit_cost`, `unit_cost_price`, `effective_base_cost`, `cost_snapshot`, `allocated_landed_cost`, `line_cogs`, and `line_total` are `>= 0`.
 - `credit_limit >= 0` when present.
 - `expiry_date >= production_date` when both are present.
 
-### 9.8 Return and transfer guards
+### 9.9 Return and transfer guards
 
 - `stock_transfers.from_warehouse_id <> to_warehouse_id`.
 - A transfer source batch must be in the source warehouse and match the item; destination batch must be in the destination warehouse and match the item.
@@ -1129,11 +1148,19 @@ CREATE UNIQUE INDEX uq_stock_transfers_reversal
 CREATE UNIQUE INDEX uq_repack_orders_reversal
   ON repack_orders (reverses_repack_order_id)
   WHERE reverses_repack_order_id IS NOT NULL;
-
+CREATE UNIQUE INDEX uq_payments_reversal
+  ON payments (reverses_payment_id)
+  WHERE reverses_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_expenses_reversal
+  ON expenses (reverses_expense_id)
+  WHERE reverses_expense_id IS NOT NULL;
 
 -- Allocations
 CREATE UNIQUE INDEX uq_payment_allocations_payment_invoice
   ON payment_allocations (payment_id, invoice_type, invoice_id);
+CREATE UNIQUE INDEX uq_payment_allocations_reversal
+  ON payment_allocations (reverses_allocation_id)
+  WHERE reverses_allocation_id IS NOT NULL;
 CREATE INDEX idx_payment_allocations_invoice
   ON payment_allocations (invoice_type, invoice_id);
 CREATE UNIQUE INDEX uq_sales_item_batches_line_batch
@@ -1229,26 +1256,27 @@ For stock-only postings, skip steps 2–3. For treasury-only postings, skip step
 
 ## 13. Resolved Ambiguities and Required Changes
 
-| #   | Finding                                                                     | Resolution                                                                                                                               |
-| --- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | `ARCHITECTURE.md` says `stock_layers`; the ERD says `inventory_batches`.    | `inventory_batches` is the stock-layer table. Treat `stock_layers` as a conceptual alias only.                                           |
-| 2   | Many tables lack timestamps.                                                | Add `created_at`/`updated_at`; add `posted_at` to posting documents.                                                                     |
-| 3   | FEFO has no receipt time.                                                   | Add `inventory_batches.received_at`; use it as the tiebreaker.                                                                           |
-| 4   | `items.category_id` nullability unclear.                                    | Make it `NOT NULL`; seed `UNCATEGORIZED` if necessary.                                                                                   |
-| 5   | No guarantee of exactly one base UoM row.                                   | Add partial unique index plus trigger/service validation.                                                                                |
-| 6   | `batch_number` visually suggests a unique lot, but it is not a key.         | It is required but not globally unique; multiple layers may share a lot.                                                                 |
-| 7   | `payment_allocations` has no DB FK.                                         | Add trigger validation for invoice existence/type/status/party/direction and amount.                                                     |
-| 8   | `stock_movements`/`treasury_transactions` polymorphic refs are unvalidated. | Add allowlist trigger and posted-document checks.                                                                                        |
-| 9   | No reversal links.                                                          | Add ledger reversal refs plus transfer/repack document reversal refs. Payment/expense reversal remains a separate design gap (§14).      |
-| 10  | No idempotency storage.                                                     | Add `idempotency_keys`; claim in the posting transaction.                                                                                |
-| 11  | `repack_order_lines.batch_id` cannot be non-null for draft outputs.         | Allow null for `OUTPUT` in `DRAFT`; require at posting.                                                                                  |
-| 12  | Wastage has no dedicated column.                                            | Derive `sum(inputs) - sum(outputs)` and post `REPACK_WASTE`.                                                                             |
-| 13  | `paid_amount` is stored but derived.                                        | Treat as a materialized cache updated only by payment allocation; reconcile regularly.                                                   |
-| 14  | Enum values are undefined.                                                  | Freeze the domains in §7.                                                                                                                |
-| 15  | No tax/discount/FX/multi-tenancy columns.                                   | Out of Phase 1 scope; add only through a separate approved schema change.                                                                |
-| 16  | `audit_logs.user_id` as FK would break append-only history.                 | No FK; store the id and validate on write.                                                                                               |
-| 17  | `financial_accounts.currency` could imply multi-currency.                   | Phase 1 is EGP-only; keep the column but validate `EGP`.                                                                                 |
-| 18  | No separate stock-adjustment header table.                                  | Use `STOCK_ADJUSTMENT` ref type with an auditable adjustment request; adding a dedicated `stock_adjustments` table is a future decision. |
+| #   | Finding                                                                     | Resolution                                                                                                                                                                                 |
+| --- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | `ARCHITECTURE.md` says `stock_layers`; the ERD says `inventory_batches`.    | `inventory_batches` is the stock-layer table. Treat `stock_layers` as a conceptual alias only.                                                                                             |
+| 2   | Many tables lack timestamps.                                                | Add `created_at`/`updated_at`; add `posted_at` to posting documents.                                                                                                                       |
+| 3   | FEFO has no receipt time.                                                   | Add `inventory_batches.received_at`; use it as the tiebreaker.                                                                                                                             |
+| 4   | `items.category_id` nullability unclear.                                    | Make it `NOT NULL`; seed `UNCATEGORIZED` if necessary.                                                                                                                                     |
+| 5   | No guarantee of exactly one base UoM row.                                   | Add partial unique index plus trigger/service validation.                                                                                                                                  |
+| 6   | `batch_number` visually suggests a unique lot, but it is not a key.         | It is required but not globally unique; multiple layers may share a lot.                                                                                                                   |
+| 7   | `payment_allocations` has no DB FK.                                         | Add trigger validation for invoice existence/type/status/party/direction and amount.                                                                                                       |
+| 8   | `stock_movements`/`treasury_transactions` polymorphic refs are unvalidated. | Add allowlist trigger and posted-document checks.                                                                                                                                          |
+| 9   | No reversal links.                                                          | Migration `0007` adds ledger/document reversal refs, including payment/expense/allocation/stock-movement reversal links with partial unique indexes and validation triggers (§9.6).        |
+| 10  | No idempotency storage.                                                     | Add `idempotency_keys`; claim in the posting transaction.                                                                                                                                  |
+| 11  | `repack_order_lines.batch_id` cannot be non-null for draft outputs.         | Allow null for `OUTPUT` in `DRAFT`; require at posting.                                                                                                                                    |
+| 12  | Wastage has no dedicated column.                                            | Derive `sum(inputs) - sum(outputs)` and post `REPACK_WASTE`.                                                                                                                               |
+| 13  | `paid_amount` is stored but derived.                                        | Treat as a materialized cache updated only by payment allocation; reconcile regularly.                                                                                                     |
+| 14  | Enum values are undefined.                                                  | Freeze the domains in §7.                                                                                                                                                                  |
+| 15  | No tax/discount/FX/multi-tenancy columns.                                   | Out of Phase 1 scope; add only through a separate approved schema change.                                                                                                                  |
+| 16  | `audit_logs.user_id` as FK would break append-only history.                 | No FK; store the id and validate on write.                                                                                                                                                 |
+| 17  | `financial_accounts.currency` could imply multi-currency.                   | Phase 1 is EGP-only; keep the column but validate `EGP`.                                                                                                                                   |
+| 18  | No separate stock-adjustment header table.                                  | Use `STOCK_ADJUSTMENT` ref type with an auditable adjustment request recorded in `audit_logs` and validated by trigger; adding a dedicated `stock_adjustments` table is a future decision. |
+| 19  | Positive stock adjustments can exceed the original layer `initial_qty`.     | Migration `0007` removes the `remaining_qty <= initial_qty` table/trigger check; `remaining_qty >= 0`, immutability of `initial_qty`, and ledger-only balance updates remain enforced.     |
 
 ---
 
@@ -1265,9 +1293,7 @@ The following are intentionally not added in Phase 1 because they are absent fro
 - Stock reservations and backorders.
 - Lot attribute/quality-control tables.
 - Weight capture and weight-based landed-cost allocation (the enum value exists but must remain disabled until weight data exists).
-- Dedicated stock-adjustment and stock-count documents.
-- Payment refund/reversal and allocation-reversal documents. The current ERD has no allocation-reversal table; define this flow before exposing posted-payment reversal.
-- Expense reversal/correction documents.
+- Dedicated stock-adjustment and stock-count header tables (the migration `0007` adjustment flow is audit-backed via `audit_logs`).
 - Approval workflows and posting periods.
 - Soft-deleted masters; use `is_active` instead.
 - Return disposition/restock-quality fields beyond the chosen destination layer.
@@ -1281,8 +1307,8 @@ Any of these requires a new reviewed specification and migration; do not smuggle
 
 1. **No floating-point math.** Use `numeric` in PostgreSQL and `DecimalMath` in TypeScript.
 2. **No mixed UoMs.** Persist only base-UoM quantities in stock and document base columns.
-3. **No mutable ledgers.** `stock_movements` and `treasury_transactions` are insert-only.
-4. **No mutation of posted documents.** Post once; reverse with a new document.
+3. **No mutable ledgers.** `stock_movements`, `treasury_transactions`, and `payment_allocations` are append-only; posted-payment allocations cannot be added later.
+4. **No mutation of posted documents.** Post once; reverse with a new document linked by its reversal FK, at most once.
 5. **No unlocked FEFO.** Lock candidate layers, allocate, insert movements, decrement, commit.
 6. **No unlocked balances.** Lock accounts, parties, and invoice headers before changing materialized balances.
 7. **No duplicate postings.** Use idempotency keys plus ledger uniqueness.
@@ -1291,6 +1317,7 @@ Any of these requires a new reviewed specification and migration; do not smuggle
 10. **No unbounded queries.** Use composite indexes, batched lookups, and keyset pagination.
 11. **No schema additions outside this spec.** Any new column/table needs a reviewed migration and an update to this document.
 12. **No destructive migrations.** Never rewrite append-only history; make migrations reversible.
+13. **No unaudited reversals/adjustments.** Reversal and stock-adjustment writes record the authoritative actor and an audit row in the same transaction; stock-adjustment movement references must match that audit row.
 
 ---
 

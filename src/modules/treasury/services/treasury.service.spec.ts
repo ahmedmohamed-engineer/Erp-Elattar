@@ -13,6 +13,7 @@ import {
   type TransactionOptions,
   type TransactionRunner,
 } from '../../../common/transactions/transaction-runner';
+import { AuditService } from '../../audit/services/audit.service';
 import { PartiesService } from '../../parties/services/parties.service';
 import type { PartyRecord } from '../../parties/parties.types';
 import { ProcurementService } from '../../procurement/services/procurement.service';
@@ -94,6 +95,7 @@ function payment(overrides: Partial<PaymentRecord> = {}): PaymentRecord {
     createdBy,
     postedAt: null,
     notes: null,
+    reversesPaymentId: null,
     createdAt: timestamp,
     updatedAt: timestamp,
     ...overrides,
@@ -112,6 +114,7 @@ function expense(overrides: Partial<ExpenseRecord> = {}): ExpenseRecord {
     createdBy,
     postedAt: null,
     notes: null,
+    reversesExpenseId: null,
     createdAt: timestamp,
     updatedAt: timestamp,
     ...overrides,
@@ -144,6 +147,7 @@ function allocation(overrides: Partial<PaymentAllocationRecord> = {}): PaymentAl
     invoiceType: 'SALES',
     invoiceId,
     allocatedAmount: '90.0000',
+    reversesAllocationId: null,
     createdAt: timestamp,
     ...overrides,
   };
@@ -156,6 +160,9 @@ function createRepositoryMock(): Mocked<TreasuryRepository> {
     insertAccount: jest.fn(),
     lockAccountForUpdate: jest.fn(),
     findPaymentById: jest.fn(),
+    findPaymentReversalId: jest.fn(),
+    findExpenseReversalId: jest.fn(),
+    findTreasuryTransactionByRef: jest.fn(),
     lockPaymentForUpdate: jest.fn(),
     insertPayment: jest.fn(),
     markPaymentPosted: jest.fn(),
@@ -185,6 +192,7 @@ function createProcurementMock(): Mocked<ProcurementService> {
     createPurchaseReturn: jest.fn(),
     postPurchaseReturn: jest.fn(),
     applyPaymentAllocation: jest.fn(),
+    reversePaymentAllocation: jest.fn(),
     getPurchaseInvoice: jest.fn(),
     getPurchaseReturn: jest.fn(),
   };
@@ -197,6 +205,7 @@ function createSalesMock(): Mocked<SalesService> {
     createSalesReturn: jest.fn(),
     postSalesReturn: jest.fn(),
     applyPaymentAllocation: jest.fn(),
+    reversePaymentAllocation: jest.fn(),
     getSalesInvoice: jest.fn(),
     getSalesReturn: jest.fn(),
   };
@@ -208,6 +217,7 @@ describe('TreasuryService', () => {
   let parties: Mocked<PartiesService>;
   let procurement: Mocked<ProcurementService>;
   let sales: Mocked<SalesService>;
+  let audit: Mocked<AuditService>;
   let transactionRunner: FakeTransactionRunner;
 
   beforeEach(async () => {
@@ -215,6 +225,7 @@ describe('TreasuryService', () => {
     parties = createPartiesMock();
     procurement = createProcurementMock();
     sales = createSalesMock();
+    audit = { record: jest.fn() };
     transactionRunner = new FakeTransactionRunner();
 
     const module: TestingModule = await Test.createTestingModule({
@@ -224,6 +235,7 @@ describe('TreasuryService', () => {
         { provide: PartiesService, useValue: parties },
         { provide: ProcurementService, useValue: procurement },
         { provide: SalesService, useValue: sales },
+        { provide: AuditService, useValue: audit },
         { provide: TRANSACTION_RUNNER, useValue: transactionRunner },
       ],
     }).compile();

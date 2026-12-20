@@ -362,6 +362,93 @@ describe('Inventory (integration)', () => {
     ).rejects.toBeInstanceOf(DomainValidationException);
   });
 
+  it('adjusts batch stock with a matching audit request and rejects invalid adjustments', async () => {
+    const inbound = await inventoryService.recordInbound({
+      warehouseId,
+      itemId: item.itemId,
+      quantity: '10',
+      unitCost: '2.5',
+      batchNumber: 'BATCH-ADJ',
+      movementType: 'OPENING_BALANCE',
+      createdBy: actor.userId,
+    });
+
+    const increase = await inventoryService.adjustStock({
+      warehouseId,
+      itemId: item.itemId,
+      batchId: inbound.batchId,
+      quantity: '3',
+      movementType: 'ADJUSTMENT_IN',
+      reason: 'Count correction',
+      createdBy: actor.userId,
+    });
+    expect(increase).toMatchObject({
+      movementType: 'ADJUSTMENT_IN',
+      refType: 'STOCK_ADJUSTMENT',
+      qtyChange: '3.000000',
+      balanceAfter: '13.000000',
+      createdBy: actor.userId,
+    });
+
+    const audit = await db.query<QueryResultRow>(
+      `SELECT action, user_id, entity_type, new_values
+         FROM audit_logs
+        WHERE entity_id = $1 AND entity_type = 'stock_adjustment'`,
+      [increase.refId],
+    );
+    expect(requireRow(audit.rows, 'stock adjustment audit')).toMatchObject({
+      action: 'STOCK_ADJUSTMENT',
+      user_id: actor.userId,
+      entity_type: 'stock_adjustment',
+    });
+
+    const decrease = await inventoryService.adjustStock({
+      warehouseId,
+      itemId: item.itemId,
+      batchId: inbound.batchId,
+      quantity: '5',
+      movementType: 'ADJUSTMENT_OUT',
+      reason: 'Damage',
+      createdBy: actor.userId,
+    });
+    expect(decrease).toMatchObject({
+      movementType: 'ADJUSTMENT_OUT',
+      refType: 'STOCK_ADJUSTMENT',
+      qtyChange: '-5.000000',
+      balanceAfter: '8.000000',
+    });
+
+    await expect(
+      inventoryService.adjustStock({
+        warehouseId,
+        itemId: item.itemId,
+        batchId: inbound.batchId,
+        quantity: '100',
+        movementType: 'ADJUSTMENT_OUT',
+        reason: 'Too much damage',
+        createdBy: actor.userId,
+      }),
+    ).rejects.toBeInstanceOf(InsufficientStockException);
+
+    await expect(
+      inventoryService.adjustStock({
+        warehouseId,
+        itemId: item.itemId,
+        batchId: inbound.batchId,
+        quantity: '1',
+        movementType: 'ADJUSTMENT_IN',
+        reason: '   ',
+        createdBy: actor.userId,
+      }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+
+    const balance = await db.query<QueryResultRow>(
+      'SELECT remaining_qty FROM inventory_batches WHERE id = $1',
+      [inbound.batchId],
+    );
+    expect(requireRow(balance.rows, 'adjusted batch').remaining_qty).toBe('8.000000');
+  });
+
   it('rejects a reversal that would drive batch stock negative without ledger changes', async () => {
     const inbound = await inventoryService.recordInbound({
       warehouseId,
