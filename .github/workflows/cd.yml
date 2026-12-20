@@ -38,12 +38,13 @@ jobs:
 
       - name: Start container for smoke test
         run: |
-          docker run -d --rm \
+          docker run -d \
             --name atara-erp-smoke \
             -p 3000:3000 \
             -e NODE_ENV=production \
             -e PORT=3000 \
             -e API_PREFIX=api/v1 \
+            -e JWT_SECRET=ci-smoke-test-secret-minimum-32-characters-long \
             -e DATABASE_HOST=127.0.0.1 \
             -e DATABASE_PORT=5432 \
             -e DATABASE_USER=atara_user \
