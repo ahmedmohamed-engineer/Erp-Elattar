@@ -64,4 +64,21 @@ describe('PostgresTransactionRunner', () => {
 
     expect(work).toHaveBeenCalledWith(expect.objectContaining({ actorId: 'actor-2' }));
   });
+
+  it('reuses the active transaction for nested runs', async () => {
+    const callsBefore = (dbService.withTransaction as jest.Mock).mock.calls.length;
+    let outerTx: TransactionContext | undefined;
+    let innerTx: TransactionContext | undefined;
+
+    await runner.run(async (tx) => {
+      outerTx = tx;
+      await runner.run((nested) => {
+        innerTx = nested;
+        return Promise.resolve();
+      });
+    });
+
+    expect(innerTx).toBe(outerTx);
+    expect((dbService.withTransaction as jest.Mock).mock.calls.length).toBe(callsBefore + 1);
+  });
 });

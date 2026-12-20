@@ -17,5 +17,9 @@ export const environmentValidationSchema = Joi.object({
   DECIMAL_PRECISION: Joi.number().integer().min(10).max(38).default(18),
   DECIMAL_SCALE: Joi.number().integer().min(0).max(18).default(6),
 
-  JWT_SECRET: Joi.string().min(1).optional(),
+  JWT_SECRET: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(32).required(),
+    otherwise: Joi.string().min(1).optional(),
+  }),
 }).unknown(true);

@@ -63,8 +63,9 @@ export class CreatePurchaseInvoiceDto {
   @MaxLength(2000)
   notes?: string;
 
+  @IsOptional()
   @IsUUID()
-  createdBy!: string;
+  createdBy?: string;
 
   @ValidateNested({ each: true })
   @Type(() => CreatePurchaseInvoiceLineDto)

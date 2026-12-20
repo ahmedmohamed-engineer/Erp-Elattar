@@ -4,6 +4,7 @@ import {
   DomainValidationException,
   EntityNotFoundException,
 } from '../../../common/exceptions/domain-exceptions';
+import { resolveActorId } from '../../../common/transactions/actor';
 import {
   TRANSACTION_RUNNER,
   type TransactionContext,
@@ -12,6 +13,7 @@ import {
 import { UomConversionService } from '../../../common/uom/uom-conversion.service';
 import { CatalogService } from '../../catalog/services/catalog.service';
 import { InventoryService } from '../../inventory/services/inventory.service';
+import { AuditService } from '../../audit/services/audit.service';
 import { PartiesService } from '../../parties/services/parties.service';
 import type { CreateSalesInvoiceDto } from '../dto/create-sales-invoice.dto';
 import type { CreateSalesReturnDto } from '../dto/create-sales-return.dto';
@@ -62,10 +64,12 @@ export class SalesService {
     private readonly inventoryService: InventoryService,
     private readonly partiesService: PartiesService,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
+    private readonly auditService: AuditService,
   ) {}
 
   async createSalesInvoice(dto: CreateSalesInvoiceDto): Promise<SalesInvoiceWithLines> {
     return this.runInTransaction(undefined, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       if (dto.customerId !== undefined) {
         const customer = await this.partiesService.findById(dto.customerId, tx.client);
         if (customer.type !== 'CUSTOMER' && customer.type !== 'BOTH') {
@@ -131,7 +135,7 @@ export class SalesService {
           saleChannel: dto.saleChannel,
           invoiceDate: dto.invoiceDate,
           totalAmount,
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           notes: normalizeNotes(dto.notes),
         },
         tx.client,
@@ -155,6 +159,23 @@ export class SalesService {
           ),
         );
       }
+
+      await this.auditService.record(
+        {
+          entityType: 'sales_invoice',
+          entityId: invoice.id,
+          action: 'SALES_INVOICE_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: invoice.docNo,
+            customerId: invoice.customerId,
+            warehouseId: invoice.warehouseId,
+            totalAmount: invoice.totalAmount,
+            lineCount: lines.length,
+          },
+        },
+        tx.client,
+      );
 
       return { invoice, lines, itemBatches: [] };
     });
@@ -192,6 +213,7 @@ export class SalesService {
         throw new DomainValidationException('Sales invoice has no lines', { invoiceId });
       }
 
+      const actorId = resolveActorId(tx, invoice.createdBy);
       const itemBatches: SalesInvoiceItemBatchRecord[] = [];
       let totalCogs = DecimalMath.of('0');
 
@@ -260,6 +282,21 @@ export class SalesService {
       if (invoice.customerId !== null) {
         await this.partiesService.adjustBalance(invoice.customerId, posted.totalAmount, tx.client);
       }
+      await this.auditService.record(
+        {
+          entityType: 'sales_invoice',
+          entityId: posted.id,
+          action: 'SALES_INVOICE_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            customerId: posted.customerId,
+            warehouseId: posted.warehouseId,
+            totalAmount: posted.totalAmount,
+          },
+        },
+        tx.client,
+      );
 
       return { invoice: posted, lines, itemBatches };
     });
@@ -267,6 +304,7 @@ export class SalesService {
 
   async createSalesReturn(dto: CreateSalesReturnDto): Promise<SalesReturnWithLines> {
     return this.runInTransaction(undefined, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, dto.createdBy);
       const invoice = await this.salesRepository.findInvoiceById(dto.salesInvoiceId, tx.client);
       if (invoice === null) {
         throw new EntityNotFoundException('Sales invoice', dto.salesInvoiceId);
@@ -327,7 +365,7 @@ export class SalesService {
           salesInvoiceId: invoice.id,
           returnDate: dto.returnDate ?? todayIsoDate(),
           totalAmount: DecimalMath.toScaledString(totalAmount, MONEY_SCALE),
-          createdBy: dto.createdBy,
+          createdBy: actorId,
           notes: normalizeNotes(dto.notes),
         },
         tx.client,
@@ -342,6 +380,22 @@ export class SalesService {
           ),
         );
       }
+
+      await this.auditService.record(
+        {
+          entityType: 'sales_return',
+          entityId: salesReturn.id,
+          action: 'SALES_RETURN_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: salesReturn.docNo,
+            salesInvoiceId: salesReturn.salesInvoiceId,
+            totalAmount: salesReturn.totalAmount,
+            lineCount: lines.length,
+          },
+        },
+        tx.client,
+      );
 
       return { salesReturn, lines };
     });
@@ -386,6 +440,7 @@ export class SalesService {
       if (lines.length === 0) {
         throw new DomainValidationException('Sales return has no lines', { returnId });
       }
+      const actorId = resolveActorId(tx, salesReturn.createdBy);
 
       for (const line of lines) {
         const allocation = await this.salesRepository.findItemBatchDetailById(
@@ -447,6 +502,20 @@ export class SalesService {
           tx.client,
         );
       }
+      await this.auditService.record(
+        {
+          entityType: 'sales_return',
+          entityId: posted.id,
+          action: 'SALES_RETURN_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            salesInvoiceId: posted.salesInvoiceId,
+            totalAmount: posted.totalAmount,
+          },
+        },
+        tx.client,
+      );
 
       return { salesReturn: posted, lines };
     });

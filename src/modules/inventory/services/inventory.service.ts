@@ -151,7 +151,7 @@ export class InventoryService {
         tx.client,
       );
 
-      return this.inventoryRepository.insertStockMovement(
+      const movement = await this.inventoryRepository.insertStockMovement(
         {
           warehouseId: dto.warehouseId,
           itemId: dto.itemId,
@@ -168,6 +168,25 @@ export class InventoryService {
         },
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: movement.id,
+          action: 'STOCK_MOVEMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            movementType: movement.movementType,
+            batchId: movement.batchId,
+            itemId: movement.itemId,
+            warehouseId: movement.warehouseId,
+            qtyChange: movement.qtyChange,
+            refType: movement.refType,
+            refId: movement.refId,
+          },
+        },
+        tx.client,
+      );
+      return movement;
     });
   }
 
@@ -237,6 +256,24 @@ export class InventoryService {
           tx.client,
         );
 
+        await this.auditService.record(
+          {
+            entityType: 'stock_movement',
+            entityId: movement.id,
+            action: 'STOCK_MOVEMENT_CREATED',
+            userId: actorId,
+            newValues: {
+              movementType: movement.movementType,
+              batchId: movement.batchId,
+              itemId: movement.itemId,
+              warehouseId: movement.warehouseId,
+              qtyChange: movement.qtyChange,
+              refType: movement.refType,
+              refId: movement.refId,
+            },
+          },
+          tx.client,
+        );
         allocations.push({
           batchId: layer.id,
           qty: take.toString(),
@@ -303,7 +340,7 @@ export class InventoryService {
         });
       }
 
-      return this.inventoryRepository.insertStockMovement(
+      const movement = await this.inventoryRepository.insertStockMovement(
         {
           warehouseId: dto.warehouseId,
           itemId: dto.itemId,
@@ -323,6 +360,25 @@ export class InventoryService {
         },
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: movement.id,
+          action: 'STOCK_MOVEMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            movementType: movement.movementType,
+            batchId: movement.batchId,
+            itemId: movement.itemId,
+            warehouseId: movement.warehouseId,
+            qtyChange: movement.qtyChange,
+            refType: movement.refType,
+            refId: movement.refId,
+          },
+        },
+        tx.client,
+      );
+      return movement;
     });
   }
 
@@ -459,7 +515,7 @@ export class InventoryService {
       const reversedQty = originalQty.isNegative() ? originalQty.abs() : originalQty.neg();
       const movementType = originalQty.isNegative() ? 'REVERSAL_IN' : 'REVERSAL_OUT';
 
-      return this.inventoryRepository.insertStockMovement(
+      const reversal = await this.inventoryRepository.insertStockMovement(
         {
           warehouseId: original.warehouseId,
           itemId: original.itemId,
@@ -479,6 +535,25 @@ export class InventoryService {
         },
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: reversal.id,
+          action: 'STOCK_MOVEMENT_REVERSED',
+          userId: actorId,
+          newValues: {
+            originalMovementId: original.id,
+            reversalMovementId: reversal.id,
+            movementType: reversal.movementType,
+            batchId: reversal.batchId,
+            itemId: reversal.itemId,
+            warehouseId: reversal.warehouseId,
+            qtyChange: reversal.qtyChange,
+          },
+        },
+        tx.client,
+      );
+      return reversal;
     });
   }
 

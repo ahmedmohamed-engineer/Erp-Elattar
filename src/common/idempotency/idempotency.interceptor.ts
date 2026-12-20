@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
-import { catchError, concatMap, from, map, mergeMap, of, throwError, type Observable } from 'rxjs';
+import { lastValueFrom, of, type Observable } from 'rxjs';
 import {
   TRANSACTION_RUNNER,
   type TransactionContext,
@@ -23,13 +23,11 @@ import { computeRequestHash } from './request-hash';
 /**
  * HTTP idempotency for routes marked with `@Idempotent()`.
  *
- * Claim, completion, and failure rows are persisted through
- * `IdempotencyService` on short `TransactionRunner` transactions that surround
- * the handler's own business transaction: the claim is committed before the
- * handler runs so concurrent duplicates cannot execute, the handler's
- * transaction stays fully atomic (its rollback is untouched), and a failed
- * handler is recorded as `FAILED` without caching any success response.
- * Ledger unique constraints remain the database-level backstop.
+ * The claim, handler mutation, completion, and replay lookup all run in one
+ * `TransactionRunner` unit of work. Nested service transactions reuse this
+ * active transaction, so the claim and the posting commit or roll back
+ * together; a failed handler leaves no persisted key and can be retried with
+ * the same key once the failure is corrected.
  */
 @Injectable()
 export class IdempotencyInterceptor implements NestInterceptor<unknown, unknown> {
@@ -65,36 +63,30 @@ export class IdempotencyInterceptor implements NestInterceptor<unknown, unknown>
       body: request.body,
     });
 
-    const claim = await this.transactionRunner.run((tx: TransactionContext) =>
-      this.idempotencyService.claim(scope, idempotencyKey.trim(), requestHash, tx.client),
-    );
-
-    if (!claim.claimed) {
-      if (claim.status === 'COMPLETED') {
-        return of(claim.responseBody);
-      }
-      throw new ConflictException(
-        claim.status === 'IN_PROGRESS'
-          ? 'A request with this idempotency key is already in progress'
-          : 'A previous request with this idempotency key failed; retry with a new key',
+    const result = await this.transactionRunner.run(async (tx: TransactionContext) => {
+      const claim = await this.idempotencyService.claim(
+        scope,
+        idempotencyKey.trim(),
+        requestHash,
+        tx.client,
       );
-    }
 
-    return next.handle().pipe(
-      concatMap((body: unknown) =>
-        from(
-          this.transactionRunner.run((tx: TransactionContext) =>
-            this.idempotencyService.complete(claim.id, { responseBody: body }, tx.client),
-          ),
-        ).pipe(map(() => body)),
-      ),
-      catchError((error: unknown) =>
-        from(
-          this.transactionRunner.run((tx: TransactionContext) =>
-            this.idempotencyService.fail(claim.id, tx.client),
-          ),
-        ).pipe(mergeMap(() => throwError(() => error))),
-      ),
-    );
+      if (!claim.claimed) {
+        if (claim.status === 'COMPLETED') {
+          return claim.responseBody;
+        }
+        throw new ConflictException(
+          claim.status === 'IN_PROGRESS'
+            ? 'A request with this idempotency key is already in progress'
+            : 'A previous request with this idempotency key failed; retry with a new key',
+        );
+      }
+
+      const body = await lastValueFrom(next.handle());
+      await this.idempotencyService.complete(claim.id, { responseBody: body }, tx.client);
+      return body;
+    });
+
+    return of(result);
   }
 }

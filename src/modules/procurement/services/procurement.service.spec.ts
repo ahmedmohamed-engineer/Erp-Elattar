@@ -12,6 +12,7 @@ import {
   type TransactionOptions,
   type TransactionRunner,
 } from '../../../common/transactions/transaction-runner';
+import { AuditService } from '../../audit/services/audit.service';
 import { CatalogService } from '../../catalog/services/catalog.service';
 import { InventoryService } from '../../inventory/services/inventory.service';
 import type { StockMovementRecord, WarehouseRecord } from '../../inventory/inventory.types';
@@ -242,6 +243,7 @@ describe('ProcurementService', () => {
   let catalog: Mocked<CatalogService>;
   let inventory: Mocked<InventoryService>;
   let parties: Mocked<PartiesService>;
+  let audit: Mocked<AuditService>;
   let transactionRunner: FakeTransactionRunner;
 
   beforeEach(async () => {
@@ -249,6 +251,7 @@ describe('ProcurementService', () => {
     catalog = createCatalogMock();
     inventory = createInventoryMock();
     parties = createPartiesMock();
+    audit = { record: jest.fn() };
     transactionRunner = new FakeTransactionRunner();
 
     const module: TestingModule = await Test.createTestingModule({
@@ -258,6 +261,7 @@ describe('ProcurementService', () => {
         { provide: CatalogService, useValue: catalog },
         { provide: InventoryService, useValue: inventory },
         { provide: PartiesService, useValue: parties },
+        { provide: AuditService, useValue: audit },
         { provide: TRANSACTION_RUNNER, useValue: transactionRunner },
       ],
     }).compile();

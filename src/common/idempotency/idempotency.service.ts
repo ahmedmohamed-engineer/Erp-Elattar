@@ -26,9 +26,13 @@ interface IdempotencyKeyRow extends QueryResultRow {
   resource_type: string | null;
   resource_id: string | null;
   response_body: unknown;
+  created_at: Date;
 }
 
-const KEY_COLUMNS = 'id, status, request_hash, resource_type, resource_id, response_body';
+const KEY_COLUMNS =
+  'id, status, request_hash, resource_type, resource_id, response_body, created_at';
+
+export const IN_PROGRESS_LEASE_MS = 5 * 60 * 1000;
 
 /**
  * Claims, completes, and fails rows in `idempotency_keys` inside the caller's
@@ -81,6 +85,33 @@ export class IdempotencyService {
       });
     }
 
+    if (this.isReclaimable(row)) {
+      const reclaimed = await client.query<IdempotencyKeyRow>(
+        `UPDATE idempotency_keys
+            SET status = 'IN_PROGRESS',
+                resource_type = NULL,
+                resource_id = NULL,
+                response_body = NULL,
+                created_at = now(),
+                completed_at = NULL
+          WHERE id = $1
+          RETURNING ${KEY_COLUMNS}`,
+        [row.id],
+      );
+      const reclaimedRow = reclaimed.rows[0];
+      if (reclaimedRow === undefined) {
+        throw new Error('idempotency_keys row disappeared during reclaim');
+      }
+      return {
+        id: reclaimedRow.id,
+        status: reclaimedRow.status,
+        claimed: true,
+        resourceType: reclaimedRow.resource_type,
+        resourceId: reclaimedRow.resource_id,
+        responseBody: reclaimedRow.response_body,
+      };
+    }
+
     return {
       id: row.id,
       status: row.status,
@@ -110,6 +141,22 @@ export class IdempotencyService {
   }
 
   async fail(id: string, client: PoolClient): Promise<void> {
-    await client.query(`UPDATE idempotency_keys SET status = 'FAILED' WHERE id = $1`, [id]);
+    await client.query(
+      `UPDATE idempotency_keys
+          SET status = 'FAILED'
+        WHERE id = $1 AND status = 'IN_PROGRESS'`,
+      [id],
+    );
+  }
+
+  private isReclaimable(row: IdempotencyKeyRow): boolean {
+    if (row.status === 'FAILED') {
+      return true;
+    }
+    if (row.status !== 'IN_PROGRESS') {
+      return false;
+    }
+    const createdAt = row.created_at instanceof Date ? row.created_at.getTime() : Number.NaN;
+    return Number.isFinite(createdAt) && Date.now() - createdAt > IN_PROGRESS_LEASE_MS;
   }
 }

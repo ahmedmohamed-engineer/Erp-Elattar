@@ -98,7 +98,7 @@ export class TreasuryService {
         await this.partiesService.findById(dto.partyId, tx.client);
       }
 
-      return this.treasuryRepository.insertPayment(
+      const payment = await this.treasuryRepository.insertPayment(
         {
           direction: dto.direction,
           partyId: dto.partyId ?? null,
@@ -110,6 +110,23 @@ export class TreasuryService {
         },
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'payment',
+          entityId: payment.id,
+          action: 'PAYMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: payment.docNo,
+            direction: payment.direction,
+            accountId: payment.accountId,
+            partyId: payment.partyId,
+            amount: payment.amount,
+          },
+        },
+        tx.client,
+      );
+      return payment;
     });
   }
 
@@ -119,6 +136,7 @@ export class TreasuryService {
   ): Promise<PaymentAllocationRecord> {
     return this.runInTransaction(undefined, async (tx: TransactionContext) => {
       const payment = await this.lockDraftPayment(paymentId, tx);
+      const actorId = resolveActorId(tx, payment.createdBy);
 
       const allocatedAmount = normalizePositive(dto.allocatedAmount, 'Allocated amount');
       const existing = await this.treasuryRepository.listAllocationsByPaymentId(
@@ -162,6 +180,21 @@ export class TreasuryService {
           tx,
         );
       }
+      await this.auditService.record(
+        {
+          entityType: 'payment_allocation',
+          entityId: allocation.id,
+          action: 'PAYMENT_ALLOCATED',
+          userId: actorId,
+          newValues: {
+            paymentId: allocation.paymentId,
+            invoiceType: allocation.invoiceType,
+            invoiceId: allocation.invoiceId,
+            allocatedAmount: allocation.allocatedAmount,
+          },
+        },
+        tx.client,
+      );
 
       return allocation;
     });
@@ -251,6 +284,23 @@ export class TreasuryService {
       }
 
       const posted = await this.treasuryRepository.markPaymentPosted(payment.id, tx.client);
+      await this.auditService.record(
+        {
+          entityType: 'payment',
+          entityId: posted.id,
+          action: 'PAYMENT_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            direction: posted.direction,
+            accountId: posted.accountId,
+            partyId: posted.partyId,
+            amount: posted.amount,
+            treasuryTransactionId: treasuryTransaction.id,
+          },
+        },
+        tx.client,
+      );
       return { payment: posted, treasuryTransaction };
     });
   }
@@ -266,7 +316,7 @@ export class TreasuryService {
         });
       }
 
-      return this.treasuryRepository.insertExpense(
+      const expense = await this.treasuryRepository.insertExpense(
         {
           accountId: dto.accountId,
           category,
@@ -277,6 +327,22 @@ export class TreasuryService {
         },
         tx.client,
       );
+      await this.auditService.record(
+        {
+          entityType: 'expense',
+          entityId: expense.id,
+          action: 'EXPENSE_CREATED',
+          userId: actorId,
+          newValues: {
+            docNo: expense.docNo,
+            accountId: expense.accountId,
+            category: expense.category,
+            amount: expense.amount,
+          },
+        },
+        tx.client,
+      );
+      return expense;
     });
   }
 
@@ -333,6 +399,22 @@ export class TreasuryService {
       );
 
       const posted = await this.treasuryRepository.markExpensePosted(expense.id, tx.client);
+      await this.auditService.record(
+        {
+          entityType: 'expense',
+          entityId: posted.id,
+          action: 'EXPENSE_POSTED',
+          userId: actorId,
+          newValues: {
+            docNo: posted.docNo,
+            accountId: posted.accountId,
+            category: posted.category,
+            amount: posted.amount,
+            treasuryTransactionId: treasuryTransaction.id,
+          },
+        },
+        tx.client,
+      );
       return { expense: posted, treasuryTransaction };
     });
   }
