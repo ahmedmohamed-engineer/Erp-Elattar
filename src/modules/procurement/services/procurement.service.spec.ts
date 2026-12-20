@@ -222,6 +222,7 @@ function createInventoryMock(): Mocked<InventoryService> {
     getWarehouse: jest.fn(),
     listBatches: jest.fn(),
     recordInbound: jest.fn(),
+    recordSalesReturnInbound: jest.fn(),
     issueStockFefo: jest.fn(),
     issueFromBatch: jest.fn(),
     reverseMovement: jest.fn(),

@@ -70,7 +70,78 @@ describe('Schema invariants (integration)', () => {
       '0005_triggers',
       '0006_stock_movement_allocation_index',
       '0007_reversals_adjustments',
+      '0008_sales_posting_integrity',
     ]);
+  });
+
+  it('requires sales allocations only for STOCKED lines at posting', async () => {
+    const categoryId = await seedCategory(db, { code: 'CAT2' });
+    const serviceItem = await seedItem(db, {
+      categoryId,
+      baseUomId: item.baseUomId,
+      sku: 'SRV1',
+      itemType: 'SERVICE',
+    });
+    const nonStockedItem = await seedItem(db, {
+      categoryId,
+      baseUomId: item.baseUomId,
+      sku: 'NS1',
+      itemType: 'NON_STOCKED',
+    });
+
+    const insertInvoice = async (totalAmount: string): Promise<string> => {
+      const invoice = await db.query<IdRow>(
+        `INSERT INTO sales_invoices
+           (warehouse_id, sale_channel, invoice_date, total_amount, created_by)
+         VALUES ($1, 'RETAIL', CURRENT_DATE, $2, $3)
+         RETURNING id`,
+        [warehouseId, totalAmount, actor.userId],
+      );
+      return requireRow(invoice.rows, 'draft sales invoice').id;
+    };
+
+    const stockedInvoiceId = await insertInvoice('10');
+    const stockedLine = await db.query<IdRow>(
+      `INSERT INTO sales_invoice_items
+         (sales_invoice_id, item_id, item_uom_id, entered_qty, base_qty,
+          unit_sell_price, line_total, line_no)
+       VALUES ($1, $2, $3, '1', '1', '10', '10', 1)
+       RETURNING id`,
+      [stockedInvoiceId, item.itemId, item.baseItemUomId],
+    );
+    expect(stockedLine.rows).toHaveLength(1);
+    await expect(
+      db.query(
+        `UPDATE sales_invoices
+            SET status = 'POSTED', posted_at = now()
+          WHERE id = $1`,
+        [stockedInvoiceId],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    const nonStockedInvoiceId = await insertInvoice('15');
+    await db.query(
+      `INSERT INTO sales_invoice_items
+         (sales_invoice_id, item_id, item_uom_id, entered_qty, base_qty,
+          unit_sell_price, line_total, line_no)
+       VALUES ($1, $2, $3, '1', '1', '10', '10', 1),
+              ($1, $4, $5, '1', '1', '5', '5', 2)`,
+      [
+        nonStockedInvoiceId,
+        serviceItem.itemId,
+        serviceItem.baseItemUomId,
+        nonStockedItem.itemId,
+        nonStockedItem.baseItemUomId,
+      ],
+    );
+    const posted = await db.query<QueryResultRow>(
+      `UPDATE sales_invoices
+          SET status = 'POSTED', posted_at = now()
+        WHERE id = $1
+        RETURNING status`,
+      [nonStockedInvoiceId],
+    );
+    expect(requireRow(posted.rows, 'posted service invoice').status).toBe('POSTED');
   });
 
   it('rejects UPDATE and DELETE on stock_movements and treasury_transactions', async () => {

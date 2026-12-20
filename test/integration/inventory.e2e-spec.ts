@@ -362,6 +362,77 @@ describe('Inventory (integration)', () => {
     ).rejects.toBeInstanceOf(DomainValidationException);
   });
 
+  it('rejects directly reversing document-linked movements', async () => {
+    const salesInvoiceId = await seedPostedSalesInvoiceRef(db, {
+      warehouseId,
+      createdBy: actor.userId,
+    });
+    const inbound = await inventoryService.recordInbound({
+      warehouseId,
+      itemId: item.itemId,
+      quantity: '10',
+      unitCost: '2.5',
+      batchNumber: 'BATCH-SALES-SRC',
+      movementType: 'OPENING_BALANCE',
+      createdBy: actor.userId,
+    });
+    const outbound = await inventoryService.issueStockFefo({
+      warehouseId,
+      itemId: item.itemId,
+      quantity: '4',
+      movementType: 'SALES_OUT',
+      refId: salesInvoiceId,
+      createdBy: actor.userId,
+    });
+    const salesMovementId = requireRow(outbound.allocations, 'sales out allocation').movementId;
+
+    await expect(
+      inventoryService.reverseMovement(salesMovementId, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+
+    const supplierId = await seedParty(db, { code: 'SUP1', type: 'SUPPLIER' });
+    const { purchaseInvoiceId } = await seedPostedPurchaseReturnRef(db, {
+      supplierId,
+      warehouseId,
+      createdBy: actor.userId,
+    });
+    const purchaseIn = await inventoryService.recordInbound({
+      warehouseId,
+      itemId: item.itemId,
+      quantity: '2',
+      unitCost: '3',
+      batchNumber: 'BATCH-PURCHASE-SRC',
+      movementType: 'PURCHASE_IN',
+      refId: purchaseInvoiceId,
+      createdBy: actor.userId,
+    });
+
+    await expect(
+      inventoryService.reverseMovement(purchaseIn.id, { createdBy: actor.userId }),
+    ).rejects.toBeInstanceOf(DomainValidationException);
+
+    const reversals = await db.query<CountRow>(
+      `SELECT count(*)::int AS count
+         FROM stock_movements
+        WHERE reverses_movement_id IN ($1::bigint, $2::bigint)`,
+      [salesMovementId, purchaseIn.id],
+    );
+    expect(requireRow(reversals.rows, 'reversal count').count).toBe(0);
+    const balances = await db.query<BatchBalanceRow>(
+      `SELECT id, remaining_qty
+         FROM inventory_batches
+        WHERE id IN ($1, $2)`,
+      [inbound.batchId, purchaseIn.batchId],
+    );
+    expect(balances.rows).toHaveLength(2);
+    expect(balances.rows).toEqual(
+      expect.arrayContaining([
+        { id: inbound.batchId, remaining_qty: '6.000000' },
+        { id: purchaseIn.batchId, remaining_qty: '2.000000' },
+      ]),
+    );
+  });
+
   it('adjusts batch stock with a matching audit request and rejects invalid adjustments', async () => {
     const inbound = await inventoryService.recordInbound({
       warehouseId,

@@ -150,6 +150,8 @@ const allocationDetail: SalesAllocationDetail = {
   createdAt: timestamp,
   itemId,
   salesInvoiceId: invoiceId,
+  salesInvoiceItemBaseQty: '2000.000000',
+  salesInvoiceItemLineTotal: '21.0000',
 };
 
 const salesReturn: SalesReturnRecord = {
@@ -158,7 +160,7 @@ const salesReturn: SalesReturnRecord = {
   salesInvoiceId: invoiceId,
   returnDate: '2026-01-02',
   status: 'DRAFT',
-  totalAmount: '50.0000',
+  totalAmount: '10.5000',
   createdBy: userId,
   postedAt: null,
   notes: null,
@@ -170,8 +172,8 @@ const returnLine: SalesReturnLineRecord = {
   id: returnLineId,
   salesReturnId: returnId,
   salesInvoiceItemBatchId: allocationId,
-  baseQty: '10.000000',
-  lineTotal: '50.0000',
+  baseQty: '1000.000000',
+  lineTotal: '10.5000',
   lineNo: 1,
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -181,13 +183,13 @@ const restockMovement: StockMovementRecord = {
   id: '3',
   warehouseId,
   itemId,
-  batchId: batchBId,
+  batchId: batchAId,
   movementType: 'SALES_RETURN_IN',
   refType: 'SALES_RETURN',
   refId: returnId,
-  qtyChange: '10.000000',
+  qtyChange: '1000.000000',
   costSnapshot: '5.000000',
-  balanceAfter: '10.000000',
+  balanceAfter: '1000.000000',
   createdBy: userId,
   sourceLineId: returnLineId,
   reversesMovementId: null,
@@ -236,6 +238,7 @@ function createInventoryMock(): Mocked<InventoryService> {
     getWarehouse: jest.fn(),
     listBatches: jest.fn(),
     recordInbound: jest.fn(),
+    recordSalesReturnInbound: jest.fn(),
     issueStockFefo: jest.fn(),
     issueFromBatch: jest.fn(),
     reverseMovement: jest.fn(),
@@ -468,6 +471,10 @@ describe('SalesService', () => {
   });
 
   describe('createSalesReturn', () => {
+    beforeEach(() => {
+      repository.sumPostedReturnedBaseQty.mockResolvedValue('0');
+    });
+
     it('rejects an allocation that belongs to another invoice', async () => {
       repository.findInvoiceById.mockResolvedValue(postedInvoice);
       repository.findItemBatchDetailById.mockResolvedValue({
@@ -485,7 +492,7 @@ describe('SalesService', () => {
       expect(repository.insertReturn).not.toHaveBeenCalled();
     });
 
-    it('values return lines at the original batch unit cost', async () => {
+    it('values return lines at the original sale value', async () => {
       repository.findInvoiceById.mockResolvedValue(postedInvoice);
       repository.findItemBatchDetailById.mockResolvedValue(allocationDetail);
       repository.insertReturn.mockResolvedValue(salesReturn);
@@ -494,17 +501,43 @@ describe('SalesService', () => {
       await service.createSalesReturn({
         salesInvoiceId: invoiceId,
         createdBy: userId,
-        lines: [{ salesInvoiceItemBatchId: allocationId, baseQty: '10' }],
+        lines: [{ salesInvoiceItemBatchId: allocationId, baseQty: '1000' }],
       });
 
       expect(repository.insertReturn).toHaveBeenCalledWith(
-        expect.objectContaining({ totalAmount: '50.0000', salesInvoiceId: invoiceId }),
+        expect.objectContaining({ totalAmount: '10.5000', salesInvoiceId: invoiceId }),
         transactionRunner.client,
       );
       expect(repository.insertReturnLine).toHaveBeenCalledWith(
-        expect.objectContaining({ baseQty: '10.000000', lineTotal: '50.0000', lineNo: 1 }),
+        expect.objectContaining({
+          baseQty: '1000.000000',
+          lineTotal: '10.5000',
+          lineNo: 1,
+        }),
         transactionRunner.client,
       );
+    });
+
+    it('rejects cumulative payload quantities across duplicate allocation lines', async () => {
+      repository.findInvoiceById.mockResolvedValue(postedInvoice);
+      repository.findItemBatchDetailById.mockResolvedValue(allocationDetail);
+
+      await expect(
+        service.createSalesReturn({
+          salesInvoiceId: invoiceId,
+          createdBy: userId,
+          lines: [
+            { salesInvoiceItemBatchId: allocationId, baseQty: '1200' },
+            { salesInvoiceItemBatchId: allocationId, baseQty: '1200' },
+          ],
+        }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.sumPostedReturnedBaseQty).toHaveBeenCalledTimes(1);
+      expect(repository.sumPostedReturnedBaseQty).toHaveBeenCalledWith(
+        allocationId,
+        transactionRunner.client,
+      );
+      expect(repository.insertReturn).not.toHaveBeenCalled();
     });
   });
 
@@ -514,7 +547,7 @@ describe('SalesService', () => {
       repository.lockInvoiceForUpdate.mockResolvedValue(postedInvoice);
       repository.listReturnLines.mockResolvedValue([returnLine]);
       repository.findItemBatchDetailById.mockResolvedValue(allocationDetail);
-      inventory.recordInbound.mockResolvedValue(restockMovement);
+      inventory.recordSalesReturnInbound.mockResolvedValue(restockMovement);
       repository.markReturnPosted.mockResolvedValue({
         ...salesReturn,
         status: 'POSTED',
@@ -523,28 +556,29 @@ describe('SalesService', () => {
     });
 
     it('rejects cumulative returns beyond the sold allocation', async () => {
-      repository.sumPostedReturnedBaseQty.mockResolvedValue('1995.000000');
+      repository.sumPostedReturnedBaseQty.mockResolvedValue('1005.000000');
 
       await expect(service.postSalesReturn(returnId)).rejects.toBeInstanceOf(
         DomainValidationException,
       );
-      expect(inventory.recordInbound).not.toHaveBeenCalled();
+      expect(inventory.recordSalesReturnInbound).not.toHaveBeenCalled();
       expect(repository.markReturnPosted).not.toHaveBeenCalled();
     });
 
-    it('restocks at the original batch cost and reduces the customer receivable', async () => {
+    it('restocks the original batch at its cost and reduces the customer receivable by sale value', async () => {
       repository.sumPostedReturnedBaseQty.mockResolvedValue('0');
 
       await service.postSalesReturn(returnId);
 
       const tx = transactionRunner.contexts[0];
-      expect(inventory.recordInbound).toHaveBeenCalledWith(
+      expect(inventory.recordSalesReturnInbound).toHaveBeenCalledWith(
         expect.objectContaining({
           warehouseId,
           itemId: allocationDetail.itemId,
+          originalBatchId: allocationDetail.batchId,
           quantity: returnLine.baseQty,
           unitCost: allocationDetail.unitCostPrice,
-          movementType: 'SALES_RETURN_IN',
+          fallbackBatchNumber: 'SR-000001-L1',
           refId: returnId,
           sourceLineId: returnLineId,
           createdBy: userId,
@@ -554,15 +588,43 @@ describe('SalesService', () => {
       expect(repository.markReturnPosted).toHaveBeenCalledWith(returnId, transactionRunner.client);
       expect(parties.adjustBalance).toHaveBeenCalledWith(
         customerId,
-        '-50',
+        '-10.5',
         transactionRunner.client,
       );
     });
 
+    it('rejects cumulative quantities across multiple lines in the posted return payload', async () => {
+      repository.sumPostedReturnedBaseQty.mockResolvedValue('0');
+      repository.listReturnLines.mockResolvedValue([
+        {
+          ...returnLine,
+          id: '0b9c1e5a-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+          baseQty: '1100.000000',
+          lineNo: 1,
+        },
+        {
+          ...returnLine,
+          id: '0b9c1e5a-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+          baseQty: '1000.000000',
+          lineNo: 2,
+        },
+      ]);
+
+      await expect(service.postSalesReturn(returnId)).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.sumPostedReturnedBaseQty).toHaveBeenCalledWith(
+        allocationId,
+        transactionRunner.client,
+      );
+      expect(inventory.recordSalesReturnInbound).not.toHaveBeenCalled();
+      expect(repository.markReturnPosted).not.toHaveBeenCalled();
+    });
+
     it('propagates restock failures so the return rolls back', async () => {
       repository.sumPostedReturnedBaseQty.mockResolvedValue('0');
-      inventory.recordInbound.mockRejectedValue(
-        new InsufficientStockException('0.000000', '10.000000'),
+      inventory.recordSalesReturnInbound.mockRejectedValue(
+        new InsufficientStockException('0.000000', '1000.000000'),
       );
 
       await expect(service.postSalesReturn(returnId)).rejects.toBeInstanceOf(

@@ -109,6 +109,8 @@ interface SalesItemBatchRow extends QueryResultRow {
 interface SalesAllocationDetailRow extends SalesItemBatchRow {
   item_id: string;
   sales_invoice_id: string;
+  sales_invoice_item_base_qty: string;
+  sales_invoice_item_line_total: string;
 }
 
 interface SalesReturnRow extends QueryResultRow {
@@ -233,6 +235,8 @@ function mapAllocationDetail(row: SalesAllocationDetailRow): SalesAllocationDeta
     ...mapItemBatch(row),
     itemId: row.item_id,
     salesInvoiceId: row.sales_invoice_id,
+    salesInvoiceItemBaseQty: row.sales_invoice_item_base_qty,
+    salesInvoiceItemLineTotal: row.sales_invoice_item_line_total,
   };
 }
 
@@ -449,7 +453,8 @@ export class SalesRepository {
     const result = await this.runQuery<SalesAllocationDetailRow>(
       `SELECT sib.id, sib.sales_invoice_item_id, sib.batch_id, sib.deducted_base_qty,
               sib.unit_cost_price, sib.line_cogs, sib.created_at,
-              sii.item_id, sii.sales_invoice_id
+              sii.item_id, sii.sales_invoice_id, sii.base_qty AS sales_invoice_item_base_qty,
+              sii.line_total AS sales_invoice_item_line_total
          FROM sales_invoice_item_batches sib
          JOIN sales_invoice_items sii ON sii.id = sib.sales_invoice_item_id
         WHERE sib.id = $1`,

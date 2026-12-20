@@ -32,7 +32,9 @@ import type {
   InboundMovementType,
   InventoryBatchRecord,
   OutboundMovementType,
+  SalesReturnInboundInput,
   StockMovementRecord,
+  StockMovementType,
   StockRefType,
   WarehouseRecord,
 } from '../inventory.types';
@@ -66,6 +68,12 @@ const BATCH_ISSUE_REF_TYPE: Record<BatchIssueMovementType, StockRefType> = {
 
 type CatalogItem = Awaited<ReturnType<CatalogService['getItem']>>;
 
+const REVERSIBLE_MOVEMENT_TYPES: readonly StockMovementType[] = [
+  'OPENING_BALANCE',
+  'ADJUSTMENT_IN',
+  'ADJUSTMENT_OUT',
+];
+
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
 }
@@ -76,6 +84,10 @@ function normalizeNonNegative(value: string, field: string, scale: number): stri
     throw new DomainValidationException(`${field} must not be negative`, { field, value });
   }
   return DecimalMath.toScaledString(amount, scale);
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 @Injectable()
@@ -164,6 +176,119 @@ export class InventoryService {
           balanceAfter: baseQty,
           createdBy: actorId,
           sourceLineId: dto.sourceLineId ?? null,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: movement.id,
+          action: 'STOCK_MOVEMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            movementType: movement.movementType,
+            batchId: movement.batchId,
+            itemId: movement.itemId,
+            warehouseId: movement.warehouseId,
+            qtyChange: movement.qtyChange,
+            refType: movement.refType,
+            refId: movement.refId,
+          },
+        },
+        tx.client,
+      );
+      return movement;
+    });
+  }
+
+  /**
+   * Restocks a sales return into the original batch when it is still active
+   * and unexpired, otherwise into a new batch with the returned unit cost.
+   * The destination batch is locked before the append-only ledger row is
+   * inserted, so the batch balance is updated by the stock movement trigger.
+   */
+  async recordSalesReturnInbound(
+    input: SalesReturnInboundInput,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, input.createdBy);
+      const item = await this.catalogService.getItem(input.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(input.warehouseId, tx.client);
+      if (input.refId.trim() === '') {
+        throw new DomainValidationException(
+          'Sales return inbound requires a sales return reference',
+          {
+            refId: input.refId,
+          },
+        );
+      }
+
+      const baseQty = await this.toBaseQuantity(input.itemId, input.quantity, undefined, tx.client);
+      const unitCost = normalizeNonNegative(input.unitCost, 'Unit cost', COST_SCALE);
+      const original = await this.inventoryRepository.lockBatchForUpdate(
+        input.originalBatchId,
+        tx.client,
+      );
+      if (
+        original !== null &&
+        (original.warehouseId !== input.warehouseId || original.itemId !== input.itemId)
+      ) {
+        throw new DomainValidationException('Batch does not belong to the warehouse/item', {
+          batchId: original.id,
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+        });
+      }
+
+      let targetBatchId: string;
+      let costSnapshot: string;
+      if (
+        original !== null &&
+        original.status === 'ACTIVE' &&
+        (original.expiryDate === null || original.expiryDate >= todayIsoDate())
+      ) {
+        targetBatchId = original.id;
+        costSnapshot = original.unitCost;
+      } else {
+        const fallbackBatchNumber = input.fallbackBatchNumber.trim();
+        if (fallbackBatchNumber === '') {
+          throw new DomainValidationException('Fallback batch number must not be empty', {
+            fallbackBatchNumber: input.fallbackBatchNumber,
+          });
+        }
+        const batch = await this.inventoryRepository.insertBatch(
+          {
+            warehouseId: input.warehouseId,
+            itemId: input.itemId,
+            batchNumber: fallbackBatchNumber,
+            unitCost,
+            initialQty: baseQty,
+            remainingQty: DecimalMath.toScaledString('0', QUANTITY_SCALE),
+            productionDate: null,
+            expiryDate: null,
+          },
+          tx.client,
+        );
+        targetBatchId = batch.id;
+        costSnapshot = unitCost;
+      }
+
+      const movement = await this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+          batchId: targetBatchId,
+          movementType: 'SALES_RETURN_IN',
+          refType: 'SALES_RETURN',
+          refId: input.refId,
+          qtyChange: baseQty,
+          costSnapshot,
+          balanceAfter: baseQty,
+          createdBy: actorId,
+          sourceLineId: input.sourceLineId ?? null,
           reversesMovementId: null,
         },
         tx.client,
@@ -496,6 +621,12 @@ export class InventoryService {
           movementId,
           movementType: original.movementType,
         });
+      }
+      if (!REVERSIBLE_MOVEMENT_TYPES.includes(original.movementType)) {
+        throw new DomainValidationException(
+          'Only opening-balance and manual adjustment movements can be reversed directly',
+          { movementId, movementType: original.movementType },
+        );
       }
 
       const existingReversalId = await this.inventoryRepository.findReversalMovementId(

@@ -1,11 +1,11 @@
 # Atara ERP — Database Schema Specification
 
-- **Status:** Implemented through migration `0007_reversals_adjustments.sql`
-- **Scope:** Phase 1 logical/physical schema for the 29 entities in `erd-1.png` and `unified.mmd`, plus reversal and stock-adjustment extensions
+- **Status:** Implemented through migration `0008_sales_posting_integrity.sql`
+- **Scope:** Phase 1 logical/physical schema for the 29 entities in `erd-1.png` and `unified.mmd`, plus reversal, stock-adjustment, and sales posting-integrity extensions
 - **Database:** PostgreSQL 15+
 - **Authority:** This document plus [`../architecture/ARCHITECTURE.md`](../architecture/ARCHITECTURE.md). When this document and the diagrams disagree, the diagram is the current logical model and this document records the required resolution.
 
-> Migrations `0001`–`0007` implement this specification. Fields marked **“Add”** are present in the migration chain; migration `0007` adds payment/expense/allocation reversal links and the auditable stock-adjustment flow.
+> Migrations `0001`–`0008` implement this specification. Fields marked **“Add”** are present in the migration chain; migration `0007` adds payment/expense/allocation reversal links and the auditable stock-adjustment flow, and migration `0008` limits sales posting allocation validation to `STOCKED` lines.
 
 ---
 
@@ -292,7 +292,7 @@ Rules:
 - `INSERT` and `SELECT` only. `UPDATE` and `DELETE` are denied by role permissions and triggers.
 - Unique posting guard: `(ref_type, ref_id, source_line_id, movement_type, batch_id)` where `source_line_id IS NOT NULL`. Reversals are linked with `reverses_movement_id` and must not reuse the original key.
 - `STOCK_ADJUSTMENT` is restricted to the controlled adjustment flow: `ADJUSTMENT_IN`/`ADJUSTMENT_OUT`, `source_line_id IS NULL`, and a matching `audit_logs` row (`entity_type = 'stock_adjustment'`, `action = 'STOCK_ADJUSTMENT'`, same actor/entity id, and matching batch/item/warehouse/movement/qty plus non-empty reason). See §9.6.
-- `REVERSAL_IN`/`REVERSAL_OUT` rows must set `reverses_movement_id`, must use the same batch, must have the exact opposite sign and quantity of the original, and cannot target another reversal; non-reversal types cannot set `reverses_movement_id`. The `balance_after` trigger computes the locked layer balance and rejects negative stock.
+- `REVERSAL_IN`/`REVERSAL_OUT` rows must set `reverses_movement_id`, must use the same batch, must have the exact opposite sign and quantity of the original, and cannot target another reversal; non-reversal types cannot set `reverses_movement_id`. The `balance_after` trigger computes the locked layer balance and rejects negative stock. Direct movement reversal is limited to manual `OPENING_BALANCE`, `ADJUSTMENT_IN`, and `ADJUSTMENT_OUT` rows; document-linked movements must be corrected by reversing the source document.
 - `ref_type + ref_id` is polymorphic and is validated by trigger against the allowlist in §9.5.
 - Indexes: `(batch_id, created_at DESC)`, `(item_id, warehouse_id, created_at DESC)`, `(ref_type, ref_id)`, `(reverses_movement_id)`.
 
@@ -456,7 +456,7 @@ Rules:
 | `base_qty`              | numeric(18,6) |   no | `> 0`; equals `entered_qty * conversion_factor`                  |
 | `unit_price`            | numeric(18,4) |   no | Per entered UoM; `>= 0`                                          |
 | `allocated_landed_cost` | numeric(18,4) |   no | `>= 0`                                                           |
-| `effective_base_cost`   | numeric(18,6) |   no | `>= 0`; stored on posting                                        |
+| `effective_base_cost`   | numeric(18,6) |   no | `>= 0`; computed and stored when the draft line is created      |
 | **Add** `line_no`       | integer       |   no | `> 0`; unique per invoice                                        |
 | **Add** `created_at`    | timestamptz   |   no |                                                                  |
 | **Add** `updated_at`    | timestamptz   |   no |                                                                  |
@@ -464,7 +464,7 @@ Rules:
 Rules:
 
 - `batch_id` is created/selected during posting for stocked items. It is null for service/non-stocked lines.
-- `effective_base_cost = (unit_price * conversion_factor) + (allocated_landed_cost / base_qty)`, rounded once with `DecimalMath`.
+- `effective_base_cost = (unit_price / conversion_factor) + (allocated_landed_cost / base_qty)`, rounded once with `DecimalMath`; `unit_price` is per entered UoM and `conversion_factor` is base units per entered UoM.
 - The line’s batch must belong to the invoice warehouse and item.
 - Indexes: `purchase_invoice_id`, `item_id`, `batch_id`.
 
@@ -556,7 +556,7 @@ Rules:
 | **Add** `created_at` | timestamptz   |   no |                                                 |
 | **Add** `updated_at` | timestamptz   |   no |                                                 |
 
-Rule: `sum(sales_invoice_item_batches.deducted_base_qty)` per line must equal `base_qty` at posting.
+Rule: for `STOCKED` lines, `sum(sales_invoice_item_batches.deducted_base_qty)` must equal `base_qty` at posting; `NON_STOCKED` and `SERVICE` lines require no allocation rows.
 
 ### 5.19 `sales_invoice_item_batches`
 
@@ -586,7 +586,7 @@ Rules:
 | `sales_invoice_id`   | uuid          |   no | FK `sales_invoices.id` |
 | `return_date`        | date          |   no |                        |
 | `status`             | enum          |   no | `DRAFT` or `POSTED`    |
-| `total_amount`       | numeric(18,4) |   no | `>= 0`                 |
+| `total_amount`       | numeric(18,4) |   no | `>= 0`; original sale value of returned quantities |
 | `created_by`         | uuid          |   no | FK `users.id`          |
 | **Add** `posted_at`  | timestamptz   |  yes |                        |
 | **Add** `notes`      | text          |  yes |                        |
@@ -611,8 +611,9 @@ Rule: the referenced sales invoice must be `POSTED`; posted returns are immutabl
 Rules:
 
 - The original item-batch row must belong to the return’s sales invoice.
-- Cumulative returned quantity may not exceed the sold quantity minus prior posted returns for that item-batch row.
-- Posting creates `SALES_RETURN_IN`. Restock to the original batch when it still exists and is usable; otherwise create a new active layer. The return service must record the chosen destination layer; a dedicated disposition column is not present in Phase 1.
+- `line_total = base_qty * (sales_invoice_items.line_total / sales_invoice_items.base_qty)`, rounded once, so returns are valued at the original sale value rather than COGS.
+- Cumulative returned quantity across all lines of the return, including prior posted returns, may not exceed the sold allocation quantity for that item-batch row.
+- Posting creates `SALES_RETURN_IN`. Restock to the original batch when it still exists, is `ACTIVE`, and is not expired; otherwise create a new active layer at the returned unit cost. The return service must record the chosen destination layer; a dedicated disposition column is not present in Phase 1.
 
 ### 5.22 `financial_accounts`
 
@@ -1002,7 +1003,7 @@ Expired/quarantined stock is not allocated without an explicit override permissi
 | Purchase invoice | Create/activate layers; insert `PURCHASE_IN`; set line `batch_id` and costs; update party payable; set `posted_at`.                                                                                                                                                                                                                                         |
 | Purchase return  | Insert `PURCHASE_RETURN_OUT`; reduce layer; reverse the original effective base cost and adjust payable/party balance.                                                                                                                                                                                                                                      |
 | Sales invoice    | FEFO allocate; insert `SALES_OUT`; insert item-batch rows; compute `total_cogs`; update party receivable.                                                                                                                                                                                                                                                   |
-| Sales return     | Insert `SALES_RETURN_IN`; restock to an existing/new layer; reverse receivable/revenue; reverse COGS at the original item-batch unit cost without mutating the original invoice.                                                                                                                                                                            |
+| Sales return     | Insert `SALES_RETURN_IN`; restock to the original usable batch or a fallback new layer at the original item-batch unit cost; reduce the customer receivable by the original sale value of returned quantities; do not mutate the original invoice.                                                                                                            |
 | Stock transfer   | Insert `TRANSFER_OUT` then `TRANSFER_IN`; create destination layer if needed; no cost change.                                                                                                                                                                                                                                                               |
 | Repack           | Consume input layers (`REPACK_OUT`), create output layers (`REPACK_IN`), post `REPACK_WASTE` if input base qty exceeds output base qty; allocate cost.                                                                                                                                                                                                      |
 | Payment          | Lock account; insert treasury transaction; update account balance; update allocated invoices’ `paid_amount`; update party balance.                                                                                                                                                                                                                          |
@@ -1061,7 +1062,7 @@ For `repack_order_lines`, `batch_id` is nullable for output lines while the orde
 - `stock_transfers.from_warehouse_id <> to_warehouse_id`.
 - A transfer source batch must be in the source warehouse and match the item; destination batch must be in the destination warehouse and match the item.
 - A purchase return line must reference a line on the same purchase invoice; cumulative returned base qty cannot exceed purchased base qty minus prior posted returns.
-- A sales return line must reference an item-batch allocation on the same sales invoice; cumulative returned base qty cannot exceed sold base qty minus prior posted returns.
+- A sales return line must reference an item-batch allocation on the same sales invoice; cumulative returned base qty including all lines in the return and prior posted returns cannot exceed the allocation’s sold base qty.
 - A repack input and output must be in the order’s warehouse; input and output UoMs must belong to their respective items.
 - A repack output quantity may not exceed the input quantity after accounting for approved wastage treatment.
 
