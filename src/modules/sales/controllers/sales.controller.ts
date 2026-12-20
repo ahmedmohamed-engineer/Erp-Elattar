@@ -8,6 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Roles } from '../../../common/auth/auth.decorators';
+import { SALES_CONTROL_ROLES, SALES_WRITE_ROLES } from '../../../common/auth/role-policies';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -24,6 +26,7 @@ export class SalesController {
 
   @Post('invoices')
   @UseGuards(IdempotencyGuard)
+  @Roles(...SALES_WRITE_ROLES)
   @Idempotent()
   async createSalesInvoice(
     @Body() dto: CreateSalesInvoiceDto,
@@ -42,6 +45,7 @@ export class SalesController {
 
   @Post('invoices/:invoiceId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...SALES_CONTROL_ROLES)
   @Idempotent()
   async postSalesInvoice(
     @Param('invoiceId', new ParseUUIDPipe()) invoiceId: string,
@@ -52,6 +56,7 @@ export class SalesController {
 
   @Post('returns')
   @UseGuards(IdempotencyGuard)
+  @Roles(...SALES_WRITE_ROLES)
   @Idempotent()
   async createSalesReturn(
     @Body() dto: CreateSalesReturnDto,
@@ -70,6 +75,7 @@ export class SalesController {
 
   @Post('returns/:returnId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...SALES_CONTROL_ROLES)
   @Idempotent()
   async postSalesReturn(
     @Param('returnId', new ParseUUIDPipe()) returnId: string,

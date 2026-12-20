@@ -8,6 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Roles } from '../../../common/auth/auth.decorators';
+import { PROCUREMENT_WRITE_ROLES } from '../../../common/auth/role-policies';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -24,6 +26,7 @@ export class ProcurementController {
 
   @Post('purchase-invoices')
   @UseGuards(IdempotencyGuard)
+  @Roles(...PROCUREMENT_WRITE_ROLES)
   @Idempotent()
   async createPurchaseInvoice(
     @Body() dto: CreatePurchaseInvoiceDto,
@@ -44,6 +47,7 @@ export class ProcurementController {
 
   @Post('purchase-invoices/:invoiceId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...PROCUREMENT_WRITE_ROLES)
   @Idempotent()
   async postPurchaseInvoice(
     @Param('invoiceId', new ParseUUIDPipe()) invoiceId: string,
@@ -55,6 +59,7 @@ export class ProcurementController {
 
   @Post('purchase-returns')
   @UseGuards(IdempotencyGuard)
+  @Roles(...PROCUREMENT_WRITE_ROLES)
   @Idempotent()
   async createPurchaseReturn(
     @Body() dto: CreatePurchaseReturnDto,
@@ -74,6 +79,7 @@ export class ProcurementController {
 
   @Post('purchase-returns/:returnId/post')
   @UseGuards(IdempotencyGuard)
+  @Roles(...PROCUREMENT_WRITE_ROLES)
   @Idempotent()
   async postPurchaseReturn(
     @Param('returnId', new ParseUUIDPipe()) returnId: string,

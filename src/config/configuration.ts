@@ -16,6 +16,8 @@ export interface DomainConfig {
 
 export interface AuthConfig {
   jwtSecret: string | null;
+  jwtIssuer: string;
+  jwtAudience: string;
 }
 
 export interface AppConfiguration {
@@ -48,6 +50,8 @@ export default function configuration(): AppConfiguration {
     },
     auth: {
       jwtSecret: process.env.JWT_SECRET ?? null,
+      jwtIssuer: process.env.JWT_ISSUER ?? 'atara-erp',
+      jwtAudience: process.env.JWT_AUDIENCE ?? 'atara-erp-api',
     },
   };
 }

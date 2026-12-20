@@ -20,6 +20,7 @@ export interface SeedActorOptions {
   roleCode?: string;
   username?: string;
   permissions?: string[];
+  isActive?: boolean;
 }
 
 export async function seedActor(
@@ -38,10 +39,10 @@ export async function seedActor(
   const roleRow = requireRow(role.rows, 'role');
 
   const user = await db.query<{ id: string } & QueryResultRow>(
-    `INSERT INTO users (role_id, username, password_hash, full_name)
-     VALUES ($1, $2, 'not-used-in-tests', $2)
+    `INSERT INTO users (role_id, username, password_hash, full_name, is_active)
+     VALUES ($1, $2, 'not-used-in-tests', $2, $3)
      RETURNING id`,
-    [roleRow.id, username],
+    [roleRow.id, username, options.isActive ?? true],
   );
 
   return {
