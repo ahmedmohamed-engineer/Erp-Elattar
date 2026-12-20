@@ -101,6 +101,7 @@ function createRepositoryMock(): Mocked<CatalogRepository> {
     findUomById: jest.fn(),
     findItemById: jest.fn(),
     findItemUomByItemAndUom: jest.fn(),
+    findItemUomById: jest.fn(),
     insertCategory: jest.fn(),
     insertUom: jest.fn(),
     insertItem: jest.fn(),
@@ -256,6 +257,47 @@ describe('CatalogService', () => {
         service.addItemUom(item.id, { ...dto, retailPrice: '-0.01' }),
       ).rejects.toBeInstanceOf(DomainValidationException);
       expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getConversionFactor', () => {
+    const altItemUom: ItemUomRecord = {
+      ...itemUom,
+      id: '0b9c1e5a-6666-4666-8666-666666666666',
+      uomId: volumeUom.id,
+      conversionFactor: '1000.0000000000',
+      isBase: false,
+    };
+
+    beforeEach(() => {
+      repository.findItemById.mockResolvedValue(item);
+    });
+
+    it('resolves the conversion by item_uoms.id', async () => {
+      repository.findItemUomById.mockResolvedValue(altItemUom);
+
+      await expect(service.getConversionFactor(item.id, altItemUom.id)).resolves.toBe(
+        '1000.0000000000',
+      );
+      expect(repository.findItemUomById).toHaveBeenCalledWith(item.id, altItemUom.id, undefined);
+      expect(repository.findItemUomByItemAndUom).not.toHaveBeenCalled();
+    });
+
+    it('rejects an item UoM that is not configured for the item', async () => {
+      repository.findItemUomById.mockResolvedValue(null);
+
+      await expect(service.getConversionFactor(item.id, altItemUom.id)).rejects.toBeInstanceOf(
+        UomConversionException,
+      );
+    });
+
+    it('resolves inventory conversions by UoM id', async () => {
+      await expect(service.getConversionFactorByUom(item.id, item.baseUomId)).resolves.toBe('1');
+
+      repository.findItemUomByItemAndUom.mockResolvedValue(altItemUom);
+      await expect(service.getConversionFactorByUom(item.id, volumeUom.id)).resolves.toBe(
+        '1000.0000000000',
+      );
     });
   });
 
