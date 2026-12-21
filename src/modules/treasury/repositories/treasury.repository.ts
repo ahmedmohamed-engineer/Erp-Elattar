@@ -10,6 +10,9 @@ import {
 } from '../../../common/exceptions/domain-exceptions';
 import type {
   DocumentStatus,
+  TreasuryAccountReconciliation,
+  TreasuryDocumentReconciliation,
+  TreasuryOrphanTransaction,
   ExpenseRecord,
   FinancialAccountRecord,
   FinancialAccountType,
@@ -136,6 +139,45 @@ interface TreasuryTransactionRow extends QueryResultRow {
   source_line_id: string | null;
   reverses_transaction_id: string | null;
   created_at: Date;
+}
+
+interface TreasuryAccountReconciliationRow extends QueryResultRow {
+  id: string;
+  code: string;
+  current_balance: string;
+  ledger_total: string;
+  latest_balance_after: string | null;
+}
+
+interface TreasuryDocumentReconciliationRow extends QueryResultRow {
+  document_type: 'PAYMENT' | 'EXPENSE';
+  id: string;
+  doc_no: string;
+  status: DocumentStatus;
+  account_id: string;
+  amount: string;
+  direction: PaymentDirection | null;
+  transaction_count: number;
+  transaction_id: string | null;
+  transaction_account_id: string | null;
+  transaction_amount_signed: string | null;
+}
+
+interface TreasuryOrphanTransactionRow extends QueryResultRow {
+  id: string;
+  ref_type: TreasuryRefType;
+  ref_id: string | null;
+}
+
+interface AllocationTotalRow extends QueryResultRow {
+  invoice_type: PaymentInvoiceType;
+  invoice_id: string;
+  net_amount: string;
+}
+
+interface PartyBalanceImpactRow extends QueryResultRow {
+  party_id: string;
+  delta: string;
 }
 
 interface PostgresError {
@@ -581,6 +623,169 @@ export class TreasuryRepository {
       client,
     );
     return result.rows.map(mapTreasuryTransaction);
+  }
+
+  async listAccountReconciliation(client?: PoolClient): Promise<TreasuryAccountReconciliation[]> {
+    const result = await this.runQuery<TreasuryAccountReconciliationRow>(
+      `SELECT a.id::text AS id,
+              a.code,
+              a.current_balance::text AS current_balance,
+              COALESCE((
+                SELECT SUM(t.amount_signed)
+                  FROM treasury_transactions t
+                 WHERE t.account_id = a.id
+              ), 0)::text AS ledger_total,
+              (
+                SELECT t.balance_after::text
+                  FROM treasury_transactions t
+                 WHERE t.account_id = a.id
+                 ORDER BY t.created_at DESC, t.id DESC
+                 LIMIT 1
+              ) AS latest_balance_after
+         FROM financial_accounts a
+        ORDER BY a.id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      code: row.code,
+      currentBalance: row.current_balance,
+      ledgerTotal: row.ledger_total,
+      latestBalanceAfter: row.latest_balance_after,
+    }));
+  }
+
+  async listDocumentReconciliation(client?: PoolClient): Promise<TreasuryDocumentReconciliation[]> {
+    const result = await this.runQuery<TreasuryDocumentReconciliationRow>(
+      `SELECT d.document_type,
+              d.id,
+              d.doc_no,
+              d.status,
+              d.account_id,
+              d.amount,
+              d.direction,
+              c.transaction_count,
+              t.id AS transaction_id,
+              t.account_id AS transaction_account_id,
+              t.amount_signed AS transaction_amount_signed
+         FROM (
+           SELECT 'PAYMENT'::text AS document_type,
+                  p.id::text AS id,
+                  p.doc_no,
+                  p.status::text AS status,
+                  p.account_id::text AS account_id,
+                  p.amount::text AS amount,
+                  p.direction::text AS direction
+             FROM payments p
+           UNION ALL
+           SELECT 'EXPENSE'::text AS document_type,
+                  e.id::text AS id,
+                  e.doc_no,
+                  e.status::text AS status,
+                  e.account_id::text AS account_id,
+                  e.amount::text AS amount,
+                  NULL::text AS direction
+             FROM expenses e
+         ) d
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*)::int AS transaction_count
+             FROM treasury_transactions count_t
+            WHERE count_t.ref_type::text = d.document_type
+              AND count_t.ref_id::text = d.id
+         ) c ON true
+         LEFT JOIN LATERAL (
+           SELECT txn.id::text AS id,
+                  txn.account_id::text AS account_id,
+                  txn.amount_signed::text AS amount_signed
+             FROM treasury_transactions txn
+            WHERE txn.ref_type::text = d.document_type
+              AND txn.ref_id::text = d.id
+            ORDER BY txn.id
+            LIMIT 1
+         ) t ON true
+        ORDER BY d.document_type, d.id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      documentType: row.document_type,
+      id: row.id,
+      docNo: row.doc_no,
+      status: row.status,
+      accountId: row.account_id,
+      amount: row.amount,
+      direction: row.direction,
+      transactionCount: row.transaction_count,
+      transactionId: row.transaction_id,
+      transactionAccountId: row.transaction_account_id,
+      transactionAmountSigned: row.transaction_amount_signed,
+    }));
+  }
+
+  async listOrphanTreasuryTransactions(client?: PoolClient): Promise<TreasuryOrphanTransaction[]> {
+    const result = await this.runQuery<TreasuryOrphanTransactionRow>(
+      `SELECT t.id::text AS id, t.ref_type::text AS ref_type, t.ref_id::text AS ref_id
+         FROM treasury_transactions t
+        WHERE (t.ref_type = 'PAYMENT' AND NOT EXISTS (
+                 SELECT 1 FROM payments p WHERE p.id = t.ref_id
+               ))
+           OR (t.ref_type = 'EXPENSE' AND NOT EXISTS (
+                 SELECT 1 FROM expenses e WHERE e.id = t.ref_id
+               ))
+        ORDER BY t.id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      refType: row.ref_type,
+      refId: row.ref_id,
+    }));
+  }
+
+  async listEffectiveAllocationTotals(
+    client?: PoolClient,
+  ): Promise<Array<{ invoiceType: PaymentInvoiceType; invoiceId: string; netAmount: string }>> {
+    const result = await this.runQuery<AllocationTotalRow>(
+      `SELECT invoice_type::text AS invoice_type,
+              invoice_id::text AS invoice_id,
+              COALESCE(SUM(
+                CASE WHEN reverses_allocation_id IS NULL
+                     THEN allocated_amount
+                     ELSE -allocated_amount
+                END
+              ), 0)::text AS net_amount
+         FROM payment_allocations
+        GROUP BY invoice_type, invoice_id
+        ORDER BY invoice_type, invoice_id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      invoiceType: row.invoice_type,
+      invoiceId: row.invoice_id,
+      netAmount: row.net_amount,
+    }));
+  }
+
+  async listPostedPartyPaymentImpacts(
+    client?: PoolClient,
+  ): Promise<Array<{ partyId: string; delta: string }>> {
+    const result = await this.runQuery<PartyBalanceImpactRow>(
+      `SELECT party_id::text AS party_id,
+              COALESCE(SUM(
+                CASE WHEN direction = 'IN' THEN -amount ELSE amount END
+              ), 0)::text AS delta
+         FROM payments
+        WHERE status = 'POSTED'
+          AND party_id IS NOT NULL
+        GROUP BY party_id
+        ORDER BY party_id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({ partyId: row.party_id, delta: row.delta }));
   }
 
   private runQuery<T extends QueryResultRow>(

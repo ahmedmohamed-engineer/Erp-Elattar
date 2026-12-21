@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
 import request from 'supertest';
 import { computeRequestHash } from '../../src/common/idempotency/request-hash';
+import { PostgresTransactionRunner } from '../../src/common/transactions/postgres-transaction-runner';
 import { DatabaseService } from '../../src/database/database.service';
 import { requireRow, seedActor, seedFinancialAccount, type SeededActor } from '../db/fixtures';
 import { createIntegrationDatabase, type IntegrationDatabase } from '../db/harness';
@@ -63,9 +64,9 @@ describe('Idempotency and concurrency (integration)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    if (app !== undefined) await app.close();
     await DatabaseService.closeInstance();
-    await db.close();
+    if (db !== undefined) await db.close();
   });
 
   function paymentBody(amount = '25'): Record<string, string> {
@@ -285,5 +286,27 @@ describe('Idempotency and concurrency (integration)', () => {
 
     const paymentCount = await db.query<CountRow>('SELECT count(*)::int AS count FROM payments');
     expect(requireRow(paymentCount.rows, 'payment count').count).toBe(0);
+  });
+
+  it('retries transient top-level transaction failures in a fresh transaction and rolls back the failed attempt', async () => {
+    const runner = new PostgresTransactionRunner(app.get(DatabaseService));
+    let attempts = 0;
+    const result = await runner.run(async (tx) => {
+      attempts += 1;
+      await tx.client.query('INSERT INTO warehouses (code, name_ar) VALUES ($1, $1)', [
+        `RETRY-${attempts}`,
+      ]);
+      if (attempts === 1) {
+        throw Object.assign(new Error('serialization failure'), { code: '40001' });
+      }
+      return tx.id;
+    });
+
+    expect(attempts).toBe(2);
+    expect(result).toEqual(expect.stringMatching(/^tx-/));
+    const rows = await db.query<{ code: string } & QueryResultRow>(
+      `SELECT code FROM warehouses WHERE code LIKE 'RETRY-%' ORDER BY code`,
+    );
+    expect(rows.rows).toEqual([{ code: 'RETRY-2' }]);
   });
 });

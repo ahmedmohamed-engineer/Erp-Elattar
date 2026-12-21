@@ -84,3 +84,9 @@ export class ConcurrentModificationException extends DomainException {
     super(message, 'CONCURRENT_MODIFICATION', context);
   }
 }
+
+export class ReconciliationException extends DomainException {
+  constructor(message = 'Reconciliation failed', context?: DomainErrorContext) {
+    super(message, 'RECONCILIATION_FAILED', context);
+  }
+}

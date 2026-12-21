@@ -9,6 +9,7 @@ import {
   InsufficientBalanceException,
   InsufficientStockException,
   InvalidReferenceException,
+  ReconciliationException,
   UomConversionException,
 } from '../exceptions/domain-exceptions';
 import { DomainException } from '../exceptions/domain.exception';
@@ -41,6 +42,7 @@ describe('DomainExceptionFilter', () => {
     [new DuplicateResourceException('Item', 'items_sku_key', 'SKU-1'), HttpStatus.CONFLICT],
     [new ImmutableDocumentException(), HttpStatus.CONFLICT],
     [new ConcurrentModificationException(), HttpStatus.CONFLICT],
+    [new ReconciliationException(), HttpStatus.CONFLICT],
     [new DomainValidationException('invalid'), HttpStatus.UNPROCESSABLE_ENTITY],
     [new InsufficientStockException('1.000000', '2.000000'), HttpStatus.UNPROCESSABLE_ENTITY],
     [new InsufficientBalanceException(), HttpStatus.UNPROCESSABLE_ENTITY],

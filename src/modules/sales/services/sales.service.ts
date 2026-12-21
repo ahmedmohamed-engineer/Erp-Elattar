@@ -1,5 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
+import type {
+  InvoiceAllocationTotal,
+  PartyBalanceImpact,
+  ReconciliationDiscrepancy,
+} from '../../../common/reconciliation/reconciliation.types';
 import {
   DomainValidationException,
   EntityNotFoundException,
@@ -18,7 +24,9 @@ import { PartiesService } from '../../parties/services/parties.service';
 import type { CreateSalesInvoiceDto } from '../dto/create-sales-invoice.dto';
 import type { CreateSalesReturnDto } from '../dto/create-sales-return.dto';
 import type {
+  InvoicePaidAmountRecord,
   SalesAllocationDetail,
+  SalesInvoiceCogsReconciliation,
   SalesInvoiceItemBatchRecord,
   SalesInvoiceRecord,
   SalesInvoiceWithLines,
@@ -676,5 +684,69 @@ export class SalesService {
     work: (tx: TransactionContext) => Promise<T>,
   ): Promise<T> {
     return context === undefined ? this.transactionRunner.run(work) : work(context);
+  }
+  async reconcilePaidAmounts(
+    allocationTotals: readonly InvoiceAllocationTotal[],
+    client?: PoolClient,
+  ): Promise<ReconciliationDiscrepancy[]> {
+    const expectedByInvoice = new Map<string, string>();
+    for (const total of allocationTotals) {
+      if (total.invoiceType === 'SALES') {
+        expectedByInvoice.set(total.invoiceId, total.netAmount);
+      }
+    }
+    const invoices: InvoicePaidAmountRecord[] =
+      await this.salesRepository.listInvoicePaidAmounts(client);
+    const invoicesById = new Map(invoices.map((invoice) => [invoice.id, invoice.paidAmount]));
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const invoice of invoices) {
+      const expected = expectedByInvoice.get(invoice.id) ?? '0';
+      if (!DecimalMath.equals(invoice.paidAmount, expected)) {
+        discrepancies.push({
+          check: 'invoice_paid_amounts',
+          entityType: 'sales_invoice',
+          entityId: invoice.id,
+          expected: DecimalMath.toScaledString(expected, MONEY_SCALE),
+          actual: DecimalMath.toScaledString(invoice.paidAmount, MONEY_SCALE),
+          message: `Sales invoice ${invoice.id} paid_amount does not match effective payment allocations`,
+        });
+      }
+    }
+    for (const [invoiceId, expected] of expectedByInvoice) {
+      if (!invoicesById.has(invoiceId)) {
+        discrepancies.push({
+          check: 'invoice_paid_amounts',
+          entityType: 'sales_invoice',
+          entityId: invoiceId,
+          expected: DecimalMath.toScaledString(expected, MONEY_SCALE),
+          actual: 'MISSING_INVOICE',
+          message: `Payment allocations reference missing sales invoice ${invoiceId}`,
+        });
+      }
+    }
+    return discrepancies;
+  }
+
+  async reconcileCogs(client?: PoolClient): Promise<ReconciliationDiscrepancy[]> {
+    const invoices: SalesInvoiceCogsReconciliation[] =
+      await this.salesRepository.listInvoiceCogsReconciliation(client);
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const invoice of invoices) {
+      if (!DecimalMath.equals(invoice.totalCogs, invoice.computedCogs)) {
+        discrepancies.push({
+          check: 'sales_cogs',
+          entityType: 'sales_invoice',
+          entityId: invoice.id,
+          expected: DecimalMath.toScaledString(invoice.computedCogs, MONEY_SCALE),
+          actual: DecimalMath.toScaledString(invoice.totalCogs, MONEY_SCALE),
+          message: `Sales invoice ${invoice.id} total_cogs does not match item-batch COGS`,
+        });
+      }
+    }
+    return discrepancies;
+  }
+
+  async listPostedPartyBalanceImpacts(client?: PoolClient): Promise<PartyBalanceImpact[]> {
+    return this.salesRepository.listPostedPartyBalanceImpacts(client);
   }
 }

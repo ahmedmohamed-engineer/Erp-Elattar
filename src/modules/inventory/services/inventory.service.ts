@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
+import type { ReconciliationDiscrepancy } from '../../../common/reconciliation/reconciliation.types';
 import {
   DomainValidationException,
   DuplicateResourceException,
@@ -31,6 +32,7 @@ import type {
   FefoAllocationResult,
   InboundMovementType,
   InventoryBatchRecord,
+  InventoryBatchReconciliation,
   OutboundMovementType,
   SalesReturnInboundInput,
   StockMovementRecord,
@@ -772,5 +774,40 @@ export class InventoryService {
         expiryDate,
       });
     }
+  }
+  async reconcileBatches(client?: PoolClient): Promise<ReconciliationDiscrepancy[]> {
+    const batches: InventoryBatchReconciliation[] =
+      await this.inventoryRepository.listBatchReconciliation(client);
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const batch of batches) {
+      const actual = DecimalMath.toScaledString(batch.remainingQty, QUANTITY_SCALE);
+      const expectedTotal = DecimalMath.toScaledString(batch.ledgerTotal, QUANTITY_SCALE);
+      if (!DecimalMath.equals(batch.remainingQty, batch.ledgerTotal)) {
+        discrepancies.push({
+          check: 'inventory_batches',
+          entityType: 'inventory_batch',
+          entityId: batch.id,
+          expected: expectedTotal,
+          actual,
+          message: `Inventory batch ${batch.batchNumber} remaining_qty does not match stock ledger total`,
+          details: { batchNumber: batch.batchNumber },
+        });
+      }
+      if (batch.latestBalanceAfter !== null) {
+        const latest = DecimalMath.toScaledString(batch.latestBalanceAfter, QUANTITY_SCALE);
+        if (!DecimalMath.equals(batch.remainingQty, batch.latestBalanceAfter)) {
+          discrepancies.push({
+            check: 'inventory_batches',
+            entityType: 'inventory_batch',
+            entityId: batch.id,
+            expected: latest,
+            actual,
+            message: `Inventory batch ${batch.batchNumber} remaining_qty does not match latest movement balance_after`,
+            details: { batchNumber: batch.batchNumber },
+          });
+        }
+      }
+    }
+    return discrepancies;
   }
 }

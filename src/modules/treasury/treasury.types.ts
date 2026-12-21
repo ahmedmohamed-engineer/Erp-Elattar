@@ -90,3 +90,31 @@ export interface PostExpenseResult {
   expense: ExpenseRecord;
   treasuryTransaction: TreasuryTransactionRecord;
 }
+
+export interface TreasuryAccountReconciliation {
+  id: string;
+  code: string;
+  currentBalance: string;
+  ledgerTotal: string;
+  latestBalanceAfter: string | null;
+}
+
+export interface TreasuryDocumentReconciliation {
+  documentType: 'PAYMENT' | 'EXPENSE';
+  id: string;
+  docNo: string;
+  status: DocumentStatus;
+  accountId: string;
+  amount: string;
+  direction: PaymentDirection | null;
+  transactionCount: number;
+  transactionId: string | null;
+  transactionAccountId: string | null;
+  transactionAmountSigned: string | null;
+}
+
+export interface TreasuryOrphanTransaction {
+  id: string;
+  refType: TreasuryRefType;
+  refId: string | null;
+}

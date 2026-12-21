@@ -10,6 +10,11 @@ import {
   type TransactionOptions,
   type TransactionRunner,
 } from './transaction-runner';
+import {
+  isTransientTransactionError,
+  MAX_TRANSACTION_ATTEMPTS,
+  transactionRetryDelayMs,
+} from './transaction-retry';
 
 @Injectable()
 export class PostgresTransactionRunner implements TransactionRunner {
@@ -32,16 +37,30 @@ export class PostgresTransactionRunner implements TransactionRunner {
 
     const actorId = options.actorId ?? this.actorContextService?.getActorId();
     const allowActorFallback = this.configService?.get<string>('nodeEnv') !== 'production';
-    return this.databaseService.withTransaction(async (client: PoolClient) => {
-      const context: TransactionContext = {
-        id: 'tx-' + Math.random().toString(36).substring(2, 9),
-        client,
-        actorId,
-        allowActorFallback,
-      };
-      return this.activeTransaction.run(context, () => work(context));
-    }, options);
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.databaseService.withTransaction(async (client: PoolClient) => {
+          const context: TransactionContext = {
+            id: 'tx-' + Math.random().toString(36).substring(2, 9),
+            client,
+            actorId,
+            allowActorFallback,
+          };
+          return this.activeTransaction.run(context, () => work(context));
+        }, options);
+      } catch (error) {
+        if (attempt >= MAX_TRANSACTION_ATTEMPTS || !isTransientTransactionError(error)) {
+          throw error;
+        }
+        await sleep(transactionRetryDelayMs(attempt));
+      }
+    }
   }
+}
+
+function sleep(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 export const TransactionRunnerProvider = {
