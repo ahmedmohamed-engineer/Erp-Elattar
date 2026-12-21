@@ -28,6 +28,7 @@ export interface ReconciliationCheckSummary {
 export interface ReconciliationReport {
   ok: boolean;
   generatedAt: string;
+  durationMs: number;
   checks: ReconciliationCheckSummary[];
   discrepancies: ReconciliationDiscrepancy[];
 }

@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
 import { ReconciliationException } from '../../../common/exceptions/domain-exceptions';
+import { OperationalMetricsService } from '../../../common/observability/operational-metrics.service';
 import {
   RECONCILIATION_CHECKS,
   type PartyBalanceImpact,
@@ -31,13 +32,21 @@ export class ReconciliationService {
     private readonly procurementService: ProcurementService,
     private readonly partiesService: PartiesService,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
+    @Optional() private readonly metricsService?: OperationalMetricsService,
   ) {}
 
   async run(): Promise<ReconciliationReport> {
-    return this.transactionRunner.run((tx: TransactionContext) => this.buildReport(tx.client), {
-      isolationLevel: 'REPEATABLE READ',
-      readOnly: true,
-    });
+    const startedAt = performance.now();
+    const report = await this.transactionRunner.run(
+      (tx: TransactionContext) => this.buildReport(tx.client),
+      {
+        isolationLevel: 'REPEATABLE READ',
+        readOnly: true,
+      },
+    );
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+    this.metricsService?.recordReconciliation(durationMs, report.ok);
+    return { ...report, durationMs };
   }
 
   async assertReconciled(): Promise<ReconciliationReport> {
@@ -51,7 +60,7 @@ export class ReconciliationService {
     return report;
   }
 
-  private async buildReport(client: PoolClient): Promise<ReconciliationReport> {
+  private async buildReport(client: PoolClient): Promise<Omit<ReconciliationReport, 'durationMs'>> {
     const inventoryDiscrepancies = await this.inventoryService.reconcileBatches(client);
     const accountDiscrepancies = await this.treasuryService.reconcileAccounts(client);
     const documentDiscrepancies = await this.treasuryService.reconcileDocuments(client);

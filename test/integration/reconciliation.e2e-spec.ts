@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
 import request from 'supertest';
+import { OperationalMetricsService } from '../../src/common/observability/operational-metrics.service';
 import { RECONCILIATION_CHECKS } from '../../src/common/reconciliation/reconciliation.types';
 import { DatabaseService } from '../../src/database/database.service';
 import { ProcurementService } from '../../src/modules/procurement/services/procurement.service';
@@ -168,6 +169,13 @@ describe('Reconciliation (integration)', () => {
 
     expect(report.ok).toBe(true);
     expect(report.generatedAt).toEqual(expect.any(String));
+    expect(report.durationMs).toBeGreaterThanOrEqual(0);
+    expect(app.get(OperationalMetricsService).snapshot().reconciliation).toMatchObject({
+      runs: 1,
+      failures: 0,
+      lastDurationMs: report.durationMs,
+      lastOk: true,
+    });
     expect(report.discrepancies).toEqual([]);
     expect(report.checks).toHaveLength(RECONCILIATION_CHECKS.length);
     expect(report.checks.every((check) => check.ok && check.discrepancyCount === 0)).toBe(true);

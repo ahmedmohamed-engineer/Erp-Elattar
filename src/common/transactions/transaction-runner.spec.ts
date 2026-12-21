@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 import type { TransactionContext } from './transaction-runner';
 import type { ActorContextService } from '../auth/actor-context.service';
 import { ConcurrentModificationException } from '../exceptions/domain-exceptions';
+import { OperationalMetricsService } from '../observability/operational-metrics.service';
 
 describe('PostgresTransactionRunner', () => {
   let runner: PostgresTransactionRunner;
@@ -106,7 +107,7 @@ describe('PostgresTransactionRunner', () => {
   });
 
   describe('transient retry policy', () => {
-    function createRetryRunner(): {
+    function createRetryRunner(metricsService?: OperationalMetricsService): {
       retryRunner: PostgresTransactionRunner;
       withTransaction: jest.Mock;
     } {
@@ -115,9 +116,14 @@ describe('PostgresTransactionRunner', () => {
         .mockImplementation((workFn: (client: PoolClient) => Promise<unknown>) =>
           workFn({} as PoolClient),
         );
-      const retryRunner = new PostgresTransactionRunner({
-        withTransaction,
-      } as unknown as DatabaseService);
+      const retryRunner = new PostgresTransactionRunner(
+        {
+          withTransaction,
+        } as unknown as DatabaseService,
+        undefined,
+        undefined,
+        metricsService,
+      );
       return { retryRunner, withTransaction };
     }
 
@@ -240,6 +246,35 @@ describe('PostgresTransactionRunner', () => {
         [unknown, { isolationLevel?: string } | undefined]
       >;
       expect(calls.every((call) => call[1]?.isolationLevel === 'SERIALIZABLE')).toBe(true);
+    });
+    it('records retry counts and exhaustion telemetry', async () => {
+      const metricsService = new OperationalMetricsService();
+      const { retryRunner } = createRetryRunner(metricsService);
+      const work = jest
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error('serialization failure'), { code: '40001' }))
+        .mockResolvedValueOnce('recovered');
+
+      await expect(retryRunner.run(work)).resolves.toBe('recovered');
+      const snapshot = metricsService.snapshot().transactions;
+      expect(snapshot).toMatchObject({
+        attempts: 2,
+        retries: 1,
+        exhausted: 0,
+        lastRetryAttempt: 1,
+      });
+      expect(typeof snapshot.lastRetryDelayMs).toBe('number');
+      expect(typeof snapshot.lastRetryAt).toBe('string');
+
+      const exhaustedWork = jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('deadlock'), { code: '40P01' }));
+      await expect(retryRunner.run(exhaustedWork)).rejects.toMatchObject({ code: '40P01' });
+      expect(metricsService.snapshot().transactions).toMatchObject({
+        attempts: 5,
+        retries: 3,
+        exhausted: 1,
+      });
     });
   });
 });

@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { PoolClient } from 'pg';
 import { DatabaseService } from '../../database/database.service';
 import { ActorContextService } from '../auth/actor-context.service';
+import { OperationalMetricsService } from '../observability/operational-metrics.service';
 import {
   TRANSACTION_RUNNER,
   type TransactionContext,
@@ -24,6 +25,7 @@ export class PostgresTransactionRunner implements TransactionRunner {
     private readonly databaseService: DatabaseService,
     @Optional() private readonly actorContextService?: ActorContextService,
     @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly metricsService?: OperationalMetricsService,
   ) {}
 
   async run<T>(
@@ -39,6 +41,7 @@ export class PostgresTransactionRunner implements TransactionRunner {
     const allowActorFallback = this.configService?.get<string>('nodeEnv') !== 'production';
 
     for (let attempt = 1; ; attempt += 1) {
+      this.metricsService?.recordTransactionAttempt();
       try {
         return await this.databaseService.withTransaction(async (client: PoolClient) => {
           const context: TransactionContext = {
@@ -50,10 +53,16 @@ export class PostgresTransactionRunner implements TransactionRunner {
           return this.activeTransaction.run(context, () => work(context));
         }, options);
       } catch (error) {
-        if (attempt >= MAX_TRANSACTION_ATTEMPTS || !isTransientTransactionError(error)) {
+        const transient = isTransientTransactionError(error);
+        if (attempt >= MAX_TRANSACTION_ATTEMPTS || !transient) {
+          if (transient) {
+            this.metricsService?.recordTransactionExhausted();
+          }
           throw error;
         }
-        await sleep(transactionRetryDelayMs(attempt));
+        const delayMs = transactionRetryDelayMs(attempt);
+        this.metricsService?.recordTransactionRetry(attempt, delayMs);
+        await sleep(delayMs);
       }
     }
   }
@@ -65,5 +74,5 @@ function sleep(delayMs: number): Promise<void> {
 
 export const TransactionRunnerProvider = {
   provide: TRANSACTION_RUNNER,
-  useClass: PostgresTransactionRunner,
+  useExisting: PostgresTransactionRunner,
 };
