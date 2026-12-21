@@ -1,12 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import { Injectable, type NestMiddleware } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NextFunction, Request, Response } from 'express';
 import type { ActorContext } from './actor-context';
 import { ActorContextService } from './actor-context.service';
 import { JwtVerifier } from './jwt-verifier';
+import {
+  getRequestContext,
+  REQUEST_ID_HEADER,
+  resolveRequestId,
+} from '../observability/request-context';
 
-const REQUEST_ID_HEADER = 'x-request-id';
 const DEV_ACTOR_HEADER = 'x-actor-id';
 const DEV_ROLES_HEADER = 'x-actor-roles';
 const BEARER_PREFIX = 'Bearer ';
@@ -34,7 +37,8 @@ export class ActorContextMiddleware implements NestMiddleware {
   }
 
   private resolveActor(request: Request): ActorContext | null {
-    const requestId = headerValue(request.headers[REQUEST_ID_HEADER]) ?? randomUUID();
+    const requestId =
+      getRequestContext(request)?.requestId ?? resolveRequestId(request.headers[REQUEST_ID_HEADER]);
 
     const authorization = headerValue(request.headers.authorization);
     if (authorization !== undefined && authorization.startsWith(BEARER_PREFIX)) {

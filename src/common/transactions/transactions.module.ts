@@ -1,11 +1,14 @@
 import { Module } from '@nestjs/common';
-import { TransactionRunnerProvider } from './postgres-transaction-runner';
+import {
+  PostgresTransactionRunner,
+  TransactionRunnerProvider,
+} from './postgres-transaction-runner';
 import { DatabaseModule } from '../../database/database.module';
 import { ActorContextModule } from '../auth/actor-context.module';
 
 @Module({
   imports: [DatabaseModule, ActorContextModule],
-  providers: [TransactionRunnerProvider],
-  exports: [TransactionRunnerProvider],
+  providers: [PostgresTransactionRunner, TransactionRunnerProvider],
+  exports: [PostgresTransactionRunner, TransactionRunnerProvider],
 })
 export class TransactionsModule {}

@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
 import request from 'supertest';
 import { computeRequestHash } from '../../src/common/idempotency/request-hash';
+import { OperationalMetricsService } from '../../src/common/observability/operational-metrics.service';
 import { PostgresTransactionRunner } from '../../src/common/transactions/postgres-transaction-runner';
 import { DatabaseService } from '../../src/database/database.service';
 import { requireRow, seedActor, seedFinancialAccount, type SeededActor } from '../db/fixtures';
@@ -289,7 +290,9 @@ describe('Idempotency and concurrency (integration)', () => {
   });
 
   it('retries transient top-level transaction failures in a fresh transaction and rolls back the failed attempt', async () => {
-    const runner = new PostgresTransactionRunner(app.get(DatabaseService));
+    const runner = app.get(PostgresTransactionRunner);
+    const metricsService = app.get(OperationalMetricsService);
+    const metricsBefore = metricsService.snapshot().transactions;
     let attempts = 0;
     const result = await runner.run(async (tx) => {
       attempts += 1;
@@ -308,5 +311,10 @@ describe('Idempotency and concurrency (integration)', () => {
       `SELECT code FROM warehouses WHERE code LIKE 'RETRY-%' ORDER BY code`,
     );
     expect(rows.rows).toEqual([{ code: 'RETRY-2' }]);
+    expect(metricsService.snapshot().transactions).toMatchObject({
+      attempts: metricsBefore.attempts + 2,
+      retries: metricsBefore.retries + 1,
+      exhausted: metricsBefore.exhausted,
+    });
   });
 });
