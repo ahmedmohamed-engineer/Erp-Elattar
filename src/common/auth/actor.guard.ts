@@ -1,21 +1,53 @@
 import {
   ForbiddenException,
   Injectable,
+  HttpStatus,
+  Logger,
+  Optional,
   UnauthorizedException,
   type CanActivate,
   type ExecutionContext,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import type { Request } from 'express';
 import { ActiveUserService } from '../../modules/auth/services/active-user.service';
+import { redactHeaders } from '../observability/logging.redaction';
+import {
+  getRequestContext,
+  REQUEST_ID_HEADER,
+  requestPath,
+  resolveRequestId,
+} from '../observability/request-context';
+import { RequestContextService } from '../observability/request-context.service';
+import type { ActorContext } from './actor-context';
 import { ActorContextService } from './actor-context.service';
 import { IS_PUBLIC_KEY, REQUIRE_ACTOR_KEY, ROLES_KEY } from './auth.decorators';
 
+type AuthRejectionReason = 'AUTHENTICATION_REQUIRED' | 'ACTOR_INACTIVE' | 'INSUFFICIENT_ROLE';
+
+interface AuthRejectionLogEntry {
+  event: 'http_request';
+  requestId: string;
+  method: string;
+  path: string;
+  statusCode: 401 | 403;
+  durationMs: number;
+  actorId: string | null;
+  authSource: string | null;
+  errorCode: 'UnauthorizedException' | 'ForbiddenException';
+  reason: AuthRejectionReason;
+  headers: Record<string, string>;
+}
+
 @Injectable()
 export class ActorGuard implements CanActivate {
+  private readonly logger = new Logger('HTTP');
+
   constructor(
     private readonly reflector: Reflector,
     private readonly actorContextService: ActorContextService,
     private readonly activeUserService: ActiveUserService,
+    @Optional() private readonly requestContextService?: RequestContextService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -30,18 +62,85 @@ export class ActorGuard implements CanActivate {
 
     const actor = this.actorContextService.get();
     if (actor === undefined) {
+      this.logRejection(
+        context,
+        HttpStatus.UNAUTHORIZED,
+        'UnauthorizedException',
+        'AUTHENTICATION_REQUIRED',
+      );
       throw new UnauthorizedException('Authentication is required');
     }
 
     if (!(await this.activeUserService.isActive(actor.actorId))) {
+      this.logRejection(
+        context,
+        HttpStatus.FORBIDDEN,
+        'ForbiddenException',
+        'ACTOR_INACTIVE',
+        actor,
+      );
       throw new ForbiddenException('Actor account is inactive or disabled');
     }
 
     const requiredRoles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, targets) ?? [];
     if (requiredRoles.length > 0 && !requiredRoles.some((role) => actor.roles.includes(role))) {
+      this.logRejection(
+        context,
+        HttpStatus.FORBIDDEN,
+        'ForbiddenException',
+        'INSUFFICIENT_ROLE',
+        actor,
+      );
       throw new ForbiddenException('Insufficient role for this operation');
     }
 
     return true;
+  }
+
+  private logRejection(
+    context: ExecutionContext,
+    statusCode: 401 | 403,
+    errorCode: 'UnauthorizedException' | 'ForbiddenException',
+    reason: AuthRejectionReason,
+    actor?: ActorContext,
+  ): void {
+    const storedContext = this.requestContextService?.get();
+    const request = this.requestFor(context);
+    const requestContext = getRequestContext(request);
+    const requestId =
+      storedContext?.requestId ??
+      requestContext?.requestId ??
+      resolveRequestId(request?.headers[REQUEST_ID_HEADER]);
+    const startedAt = storedContext?.startedAt ?? requestContext?.startedAt ?? performance.now();
+    const entry: AuthRejectionLogEntry = {
+      event: 'http_request',
+      requestId,
+      method: request?.method ?? storedContext?.method ?? 'UNKNOWN',
+      path: request !== undefined ? requestPath(request) : (storedContext?.path ?? '/'),
+      statusCode,
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      actorId: actor?.actorId ?? null,
+      authSource: actor?.authSource ?? null,
+      errorCode,
+      reason,
+      headers: redactHeaders(request?.headers),
+    };
+    this.logger.warn(JSON.stringify(entry));
+  }
+
+  private requestFor(context: ExecutionContext): Request | undefined {
+    const switchToHttp = (
+      context as {
+        switchToHttp?: () => { getRequest?: <T>() => T };
+      }
+    ).switchToHttp;
+    if (typeof switchToHttp !== 'function') {
+      return undefined;
+    }
+    const http = switchToHttp.call(context);
+    if (http === undefined || typeof http.getRequest !== 'function') {
+      return undefined;
+    }
+    return http.getRequest<Request>();
   }
 }
