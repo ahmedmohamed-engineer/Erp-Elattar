@@ -70,9 +70,9 @@ describe('Inventory (integration)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    if (app !== undefined) await app.close();
     await DatabaseService.closeInstance();
-    await db.close();
+    if (db !== undefined) await db.close();
   });
 
   it('records inbound stock with UoM conversion into the new layer', async () => {

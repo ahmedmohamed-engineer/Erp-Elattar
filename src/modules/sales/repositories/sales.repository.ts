@@ -10,7 +10,9 @@ import {
 } from '../../../common/exceptions/domain-exceptions';
 import type {
   SaleChannel,
+  InvoicePaidAmountRecord,
   SalesAllocationDetail,
+  SalesInvoiceCogsReconciliation,
   SalesDocumentStatus,
   SalesInvoiceItemBatchRecord,
   SalesInvoiceLineRecord,
@@ -140,6 +142,22 @@ interface SalesReturnLineRow extends QueryResultRow {
 
 interface TotalRow extends QueryResultRow {
   total: string;
+}
+
+interface InvoicePaidAmountRow extends QueryResultRow {
+  id: string;
+  paid_amount: string;
+}
+
+interface InvoiceCogsReconciliationRow extends QueryResultRow {
+  id: string;
+  total_cogs: string;
+  computed_cogs: string;
+}
+
+interface PartyBalanceImpactRow extends QueryResultRow {
+  party_id: string;
+  delta: string;
 }
 
 interface PostgresError {
@@ -607,6 +625,64 @@ export class SalesRepository {
       throw new Error(`${table} INSERT returned no row`);
     }
     return map(row);
+  }
+
+  async listInvoicePaidAmounts(client?: PoolClient): Promise<InvoicePaidAmountRecord[]> {
+    const result = await this.runQuery<InvoicePaidAmountRow>(
+      `SELECT id::text AS id, paid_amount::text AS paid_amount
+         FROM sales_invoices
+        ORDER BY id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({ id: row.id, paidAmount: row.paid_amount }));
+  }
+
+  async listInvoiceCogsReconciliation(
+    client?: PoolClient,
+  ): Promise<SalesInvoiceCogsReconciliation[]> {
+    const result = await this.runQuery<InvoiceCogsReconciliationRow>(
+      `SELECT si.id::text AS id,
+              si.total_cogs::text AS total_cogs,
+              COALESCE(SUM(siib.line_cogs), 0)::text AS computed_cogs
+         FROM sales_invoices si
+         LEFT JOIN sales_invoice_items sii ON sii.sales_invoice_id = si.id
+         LEFT JOIN sales_invoice_item_batches siib ON siib.sales_invoice_item_id = sii.id
+        GROUP BY si.id, si.total_cogs
+        ORDER BY si.id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      totalCogs: row.total_cogs,
+      computedCogs: row.computed_cogs,
+    }));
+  }
+
+  async listPostedPartyBalanceImpacts(
+    client?: PoolClient,
+  ): Promise<Array<{ partyId: string; delta: string }>> {
+    const result = await this.runQuery<PartyBalanceImpactRow>(
+      `SELECT party_id, SUM(delta)::text AS delta
+         FROM (
+           SELECT customer_id::text AS party_id, total_amount AS delta
+             FROM sales_invoices
+            WHERE status = 'POSTED'
+              AND customer_id IS NOT NULL
+           UNION ALL
+           SELECT si.customer_id::text AS party_id, -sr.total_amount AS delta
+             FROM sales_returns sr
+             JOIN sales_invoices si ON si.id = sr.sales_invoice_id
+            WHERE sr.status = 'POSTED'
+              AND si.customer_id IS NOT NULL
+         ) impacts
+        GROUP BY party_id
+        ORDER BY party_id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({ partyId: row.party_id, delta: row.delta }));
   }
 
   private runQuery<T extends QueryResultRow>(

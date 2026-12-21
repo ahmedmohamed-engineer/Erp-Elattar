@@ -52,9 +52,9 @@ describe('Schema invariants (integration)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    if (app !== undefined) await app.close();
     await DatabaseService.closeInstance();
-    await db.close();
+    if (db !== undefined) await db.close();
   });
 
   it('applies all migrations into schema_migrations', async () => {

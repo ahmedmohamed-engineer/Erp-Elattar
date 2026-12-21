@@ -11,6 +11,7 @@ import {
 import type {
   BatchStatus,
   InventoryBatchRecord,
+  InventoryBatchReconciliation,
   StockMovementRecord,
   StockMovementType,
   StockRefType,
@@ -73,6 +74,14 @@ interface InventoryBatchRow extends QueryResultRow {
   received_at: Date;
   created_at: Date;
   updated_at: Date;
+}
+
+interface InventoryBatchReconciliationRow extends QueryResultRow {
+  id: string;
+  batch_number: string;
+  remaining_qty: string;
+  ledger_total: string;
+  latest_balance_after: string | null;
 }
 
 interface StockMovementRow extends QueryResultRow {
@@ -385,6 +394,37 @@ export class InventoryRepository {
     );
     const row = result.rows[0];
     return row === undefined ? null : row.id;
+  }
+
+  async listBatchReconciliation(client?: PoolClient): Promise<InventoryBatchReconciliation[]> {
+    const result = await this.runQuery<InventoryBatchReconciliationRow>(
+      `SELECT b.id::text AS id,
+              b.batch_number,
+              b.remaining_qty::text AS remaining_qty,
+              COALESCE((
+                SELECT SUM(m.qty_change)
+                  FROM stock_movements m
+                 WHERE m.batch_id = b.id
+              ), 0)::text AS ledger_total,
+              (
+                SELECT m.balance_after::text
+                  FROM stock_movements m
+                 WHERE m.batch_id = b.id
+                 ORDER BY m.id DESC
+                 LIMIT 1
+              ) AS latest_balance_after
+         FROM inventory_batches b
+        ORDER BY b.id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      batchNumber: row.batch_number,
+      remainingQty: row.remaining_qty,
+      ledgerTotal: row.ledger_total,
+      latestBalanceAfter: row.latest_balance_after,
+    }));
   }
 
   private runQuery<T extends QueryResultRow>(
