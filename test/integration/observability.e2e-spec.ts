@@ -176,4 +176,113 @@ describe('Observability (integration)', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('logs 401 and 403 guard rejections with correlation and redacted credentials', async () => {
+    const captured: string[] = [];
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation((message: unknown) => captured.push(String(message)));
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation((message: unknown) => captured.push(String(message)));
+    const errorSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation((message: unknown) => captured.push(String(message)));
+
+    function loggedFor(requestId: string): string {
+      const matches = captured.filter((line) => line.includes(`"requestId":"${requestId}"`));
+      expect(matches).toHaveLength(1);
+      return matches[0] ?? '';
+    }
+
+    try {
+      const itemPath = '/api/v1/catalog/items/00000000-0000-0000-0000-000000000000';
+
+      const unauthorized = await request(server())
+        .get(itemPath)
+        .set('authorization', 'Bearer rejected-bearer-token')
+        .set('cookie', 'session=rejected-cookie')
+        .set('x-request-id', 'guard-401-req');
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.headers['x-request-id']).toBe('guard-401-req');
+      expect(unauthorized.body).toMatchObject({
+        statusCode: 401,
+        message: 'Authentication is required',
+        error: 'Unauthorized',
+      });
+
+      const unauthorizedLog = loggedFor('guard-401-req');
+      expect(unauthorizedLog).not.toContain('rejected-bearer-token');
+      expect(unauthorizedLog).not.toContain('rejected-cookie');
+      expect(JSON.parse(unauthorizedLog)).toMatchObject({
+        event: 'http_request',
+        requestId: 'guard-401-req',
+        method: 'GET',
+        path: itemPath,
+        statusCode: 401,
+        actorId: null,
+        authSource: null,
+        errorCode: 'UnauthorizedException',
+        reason: 'AUTHENTICATION_REQUIRED',
+        headers: {
+          authorization: '[REDACTED]',
+          cookie: '[REDACTED]',
+          'x-request-id': 'guard-401-req',
+        },
+      });
+
+      const forbiddenRole = await request(server())
+        .get('/api/v1/health/metrics')
+        .set('x-actor-id', actor.userId)
+        .set('x-actor-roles', 'cashier')
+        .set('cookie', 'session=forbidden-role-cookie')
+        .set('x-request-id', 'guard-403-role-req');
+      expect(forbiddenRole.status).toBe(403);
+      expect(forbiddenRole.headers['x-request-id']).toBe('guard-403-role-req');
+      expect(forbiddenRole.body).toMatchObject({
+        statusCode: 403,
+        message: 'Insufficient role for this operation',
+        error: 'Forbidden',
+      });
+
+      const forbiddenRoleLog = loggedFor('guard-403-role-req');
+      expect(forbiddenRoleLog).not.toContain('forbidden-role-cookie');
+      expect(JSON.parse(forbiddenRoleLog)).toMatchObject({
+        requestId: 'guard-403-role-req',
+        method: 'GET',
+        path: '/api/v1/health/metrics',
+        statusCode: 403,
+        actorId: actor.userId,
+        authSource: 'dev_header',
+        errorCode: 'ForbiddenException',
+        reason: 'INSUFFICIENT_ROLE',
+        headers: { cookie: '[REDACTED]', 'x-request-id': 'guard-403-role-req' },
+      });
+
+      const forbiddenInactive = await request(server())
+        .get(itemPath)
+        .set('x-actor-id', '00000000-0000-0000-0000-000000000000')
+        .set('x-actor-roles', 'admin')
+        .set('authorization', 'Basic inactive-credential-secret')
+        .set('x-request-id', 'guard-403-inactive-req');
+      expect(forbiddenInactive.status).toBe(403);
+      expect(forbiddenInactive.headers['x-request-id']).toBe('guard-403-inactive-req');
+
+      const forbiddenInactiveLog = loggedFor('guard-403-inactive-req');
+      expect(forbiddenInactiveLog).not.toContain('inactive-credential-secret');
+      expect(JSON.parse(forbiddenInactiveLog)).toMatchObject({
+        requestId: 'guard-403-inactive-req',
+        statusCode: 403,
+        actorId: '00000000-0000-0000-0000-000000000000',
+        authSource: 'dev_header',
+        errorCode: 'ForbiddenException',
+        reason: 'ACTOR_INACTIVE',
+        headers: { authorization: '[REDACTED]', 'x-request-id': 'guard-403-inactive-req' },
+      });
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
 });
