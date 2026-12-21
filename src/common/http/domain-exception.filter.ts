@@ -11,6 +11,7 @@ import {
   InsufficientStockException,
   InvalidQuantityException,
   InvalidReferenceException,
+  ReconciliationException,
   UnbalancedTransactionException,
   UomConversionException,
 } from '../exceptions/domain-exceptions';
@@ -23,7 +24,8 @@ export function httpStatusForDomainException(exception: DomainException): HttpSt
   if (
     exception instanceof DuplicateResourceException ||
     exception instanceof ImmutableDocumentException ||
-    exception instanceof ConcurrentModificationException
+    exception instanceof ConcurrentModificationException ||
+    exception instanceof ReconciliationException
   ) {
     return HttpStatus.CONFLICT;
   }

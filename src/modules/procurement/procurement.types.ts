@@ -71,3 +71,8 @@ export interface PurchaseReturnWithLines {
   purchaseReturn: PurchaseReturnRecord;
   lines: PurchaseReturnLineRecord[];
 }
+
+export interface PurchaseInvoicePaidAmountRecord {
+  id: string;
+  paidAmount: string;
+}

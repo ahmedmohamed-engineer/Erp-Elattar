@@ -174,6 +174,11 @@ function createRepositoryMock(): Mocked<TreasuryRepository> {
     markExpensePosted: jest.fn(),
     insertTreasuryTransaction: jest.fn(),
     listTreasuryTransactions: jest.fn(),
+    listAccountReconciliation: jest.fn(),
+    listDocumentReconciliation: jest.fn(),
+    listOrphanTreasuryTransactions: jest.fn(),
+    listEffectiveAllocationTotals: jest.fn(),
+    listPostedPartyPaymentImpacts: jest.fn(),
   };
 }
 
@@ -182,6 +187,7 @@ function createPartiesMock(): Mocked<PartiesService> {
     findById: jest.fn(),
     lockForUpdate: jest.fn(),
     adjustBalance: jest.fn(),
+    listBalanceSnapshots: jest.fn(),
   };
 }
 
@@ -195,6 +201,8 @@ function createProcurementMock(): Mocked<ProcurementService> {
     reversePaymentAllocation: jest.fn(),
     getPurchaseInvoice: jest.fn(),
     getPurchaseReturn: jest.fn(),
+    reconcilePaidAmounts: jest.fn(),
+    listPostedPartyBalanceImpacts: jest.fn(),
   };
 }
 
@@ -208,6 +216,9 @@ function createSalesMock(): Mocked<SalesService> {
     reversePaymentAllocation: jest.fn(),
     getSalesInvoice: jest.fn(),
     getSalesReturn: jest.fn(),
+    reconcilePaidAmounts: jest.fn(),
+    reconcileCogs: jest.fn(),
+    listPostedPartyBalanceImpacts: jest.fn(),
   };
 }
 

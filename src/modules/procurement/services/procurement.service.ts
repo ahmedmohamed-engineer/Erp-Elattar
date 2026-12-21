@@ -1,5 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { Decimal, DecimalMath } from '../../../common/decimal.math';
+import type {
+  InvoiceAllocationTotal,
+  PartyBalanceImpact,
+  ReconciliationDiscrepancy,
+} from '../../../common/reconciliation/reconciliation.types';
 import {
   DomainValidationException,
   EntityNotFoundException,
@@ -19,6 +25,7 @@ import type { CreatePurchaseInvoiceDto } from '../dto/create-purchase-invoice.dt
 import type { CreatePurchaseReturnDto } from '../dto/create-purchase-return.dto';
 import type {
   LandedCostMethod,
+  PurchaseInvoicePaidAmountRecord,
   PurchaseInvoiceLineRecord,
   PurchaseInvoiceRecord,
   PurchaseInvoiceWithLines,
@@ -627,5 +634,50 @@ export class ProcurementService {
     work: (tx: TransactionContext) => Promise<T>,
   ): Promise<T> {
     return context === undefined ? this.transactionRunner.run(work) : work(context);
+  }
+  async reconcilePaidAmounts(
+    allocationTotals: readonly InvoiceAllocationTotal[],
+    client?: PoolClient,
+  ): Promise<ReconciliationDiscrepancy[]> {
+    const expectedByInvoice = new Map<string, string>();
+    for (const total of allocationTotals) {
+      if (total.invoiceType === 'PURCHASE') {
+        expectedByInvoice.set(total.invoiceId, total.netAmount);
+      }
+    }
+    const invoices: PurchaseInvoicePaidAmountRecord[] =
+      await this.procurementRepository.listInvoicePaidAmounts(client);
+    const invoicesById = new Map(invoices.map((invoice) => [invoice.id, invoice.paidAmount]));
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const invoice of invoices) {
+      const expected = expectedByInvoice.get(invoice.id) ?? '0';
+      if (!DecimalMath.equals(invoice.paidAmount, expected)) {
+        discrepancies.push({
+          check: 'invoice_paid_amounts',
+          entityType: 'purchase_invoice',
+          entityId: invoice.id,
+          expected: DecimalMath.toScaledString(expected, MONEY_SCALE),
+          actual: DecimalMath.toScaledString(invoice.paidAmount, MONEY_SCALE),
+          message: `Purchase invoice ${invoice.id} paid_amount does not match effective payment allocations`,
+        });
+      }
+    }
+    for (const [invoiceId, expected] of expectedByInvoice) {
+      if (!invoicesById.has(invoiceId)) {
+        discrepancies.push({
+          check: 'invoice_paid_amounts',
+          entityType: 'purchase_invoice',
+          entityId: invoiceId,
+          expected: DecimalMath.toScaledString(expected, MONEY_SCALE),
+          actual: 'MISSING_INVOICE',
+          message: `Payment allocations reference missing purchase invoice ${invoiceId}`,
+        });
+      }
+    }
+    return discrepancies;
+  }
+
+  async listPostedPartyBalanceImpacts(client?: PoolClient): Promise<PartyBalanceImpact[]> {
+    return this.procurementRepository.listPostedPartyBalanceImpacts(client);
   }
 }

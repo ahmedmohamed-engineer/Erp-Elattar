@@ -1,5 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
+import type {
+  InvoiceAllocationTotal,
+  PartyBalanceImpact,
+  ReconciliationDiscrepancy,
+} from '../../../common/reconciliation/reconciliation.types';
 import {
   DomainValidationException,
   EntityNotFoundException,
@@ -726,5 +732,122 @@ export class TreasuryService {
       throw new EntityNotFoundException('Financial account', accountId);
     }
     return account;
+  }
+  async reconcileAccounts(client?: PoolClient): Promise<ReconciliationDiscrepancy[]> {
+    const accounts = await this.treasuryRepository.listAccountReconciliation(client);
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const account of accounts) {
+      const actual = DecimalMath.toScaledString(account.currentBalance, MONEY_SCALE);
+      const expectedLedger = DecimalMath.toScaledString(account.ledgerTotal, MONEY_SCALE);
+      if (!DecimalMath.equals(account.currentBalance, account.ledgerTotal)) {
+        discrepancies.push({
+          check: 'financial_accounts',
+          entityType: 'financial_account',
+          entityId: account.id,
+          expected: expectedLedger,
+          actual,
+          message: `Financial account ${account.code} current_balance does not match treasury ledger total`,
+          details: { accountCode: account.code },
+        });
+      }
+      if (account.latestBalanceAfter !== null) {
+        const expectedLatest = DecimalMath.toScaledString(account.latestBalanceAfter, MONEY_SCALE);
+        if (!DecimalMath.equals(account.currentBalance, account.latestBalanceAfter)) {
+          discrepancies.push({
+            check: 'financial_accounts',
+            entityType: 'financial_account',
+            entityId: account.id,
+            expected: expectedLatest,
+            actual,
+            message: `Financial account ${account.code} current_balance does not match latest treasury balance_after`,
+            details: { accountCode: account.code },
+          });
+        }
+      }
+    }
+    return discrepancies;
+  }
+
+  async reconcileDocuments(client?: PoolClient): Promise<ReconciliationDiscrepancy[]> {
+    const documents = await this.treasuryRepository.listDocumentReconciliation(client);
+    const orphans = await this.treasuryRepository.listOrphanTreasuryTransactions(client);
+    const discrepancies: ReconciliationDiscrepancy[] = [];
+    for (const document of documents) {
+      const label = document.documentType === 'PAYMENT' ? 'Payment' : 'Expense';
+      const entityType = document.documentType === 'PAYMENT' ? 'payment' : 'expense';
+      const expectedCount = document.status === 'POSTED' ? 1 : 0;
+      if (document.transactionCount !== expectedCount) {
+        discrepancies.push({
+          check: 'treasury_documents',
+          entityType,
+          entityId: document.id,
+          expected: String(expectedCount),
+          actual: String(document.transactionCount),
+          message:
+            expectedCount === 1
+              ? `Posted ${label.toLowerCase()} ${document.docNo} must have exactly one matching treasury transaction`
+              : `Draft ${label.toLowerCase()} ${document.docNo} must not have a treasury transaction`,
+          details: { docNo: document.docNo, status: document.status },
+        });
+      }
+      if (document.transactionCount !== 1 || document.transactionId === null) {
+        continue;
+      }
+      if (document.transactionAccountId !== document.accountId) {
+        discrepancies.push({
+          check: 'treasury_documents',
+          entityType,
+          entityId: document.id,
+          expected: document.accountId,
+          actual: document.transactionAccountId ?? 'NULL',
+          message: `${label} ${document.docNo} treasury transaction account does not match document account`,
+          details: {
+            docNo: document.docNo,
+            transactionId: document.transactionId,
+          },
+        });
+      }
+      const expectedSigned =
+        document.documentType === 'PAYMENT'
+          ? document.direction === 'IN'
+            ? DecimalMath.of(document.amount)
+            : DecimalMath.of(document.amount).neg()
+          : DecimalMath.of(document.amount).neg();
+      const actualSigned = document.transactionAmountSigned ?? '0';
+      if (!DecimalMath.equals(actualSigned, expectedSigned)) {
+        discrepancies.push({
+          check: 'treasury_documents',
+          entityType,
+          entityId: document.id,
+          expected: DecimalMath.toScaledString(expectedSigned, MONEY_SCALE),
+          actual: DecimalMath.toScaledString(actualSigned, MONEY_SCALE),
+          message: `${label} ${document.docNo} treasury transaction amount does not match document amount`,
+          details: {
+            docNo: document.docNo,
+            transactionId: document.transactionId,
+          },
+        });
+      }
+    }
+    for (const orphan of orphans) {
+      discrepancies.push({
+        check: 'treasury_documents',
+        entityType: 'treasury_transaction',
+        entityId: orphan.id,
+        expected: 'NO_ORPHAN',
+        actual: `${orphan.refType}:${orphan.refId ?? 'NULL'}`,
+        message: 'Treasury transaction references a missing payment or expense',
+        details: { refType: orphan.refType, refId: orphan.refId },
+      });
+    }
+    return discrepancies;
+  }
+
+  async listEffectiveAllocationTotals(client?: PoolClient): Promise<InvoiceAllocationTotal[]> {
+    return this.treasuryRepository.listEffectiveAllocationTotals(client);
+  }
+
+  async listPostedPartyPaymentImpacts(client?: PoolClient): Promise<PartyBalanceImpact[]> {
+    return this.treasuryRepository.listPostedPartyPaymentImpacts(client);
   }
 }

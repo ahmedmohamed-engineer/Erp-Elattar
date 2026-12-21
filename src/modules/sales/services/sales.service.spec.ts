@@ -216,6 +216,9 @@ function createRepositoryMock(): Mocked<SalesRepository> {
     listReturnLines: jest.fn(),
     sumPostedReturnedBaseQty: jest.fn(),
     updatePaidAmount: jest.fn(),
+    listInvoicePaidAmounts: jest.fn(),
+    listInvoiceCogsReconciliation: jest.fn(),
+    listPostedPartyBalanceImpacts: jest.fn(),
   };
 }
 
@@ -243,6 +246,7 @@ function createInventoryMock(): Mocked<InventoryService> {
     issueFromBatch: jest.fn(),
     reverseMovement: jest.fn(),
     adjustStock: jest.fn(),
+    reconcileBatches: jest.fn(),
   };
 }
 
@@ -251,6 +255,7 @@ function createPartiesMock(): Mocked<PartiesService> {
     findById: jest.fn(),
     lockForUpdate: jest.fn(),
     adjustBalance: jest.fn(),
+    listBalanceSnapshots: jest.fn(),
   };
 }
 

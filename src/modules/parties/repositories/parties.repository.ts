@@ -71,6 +71,29 @@ export class PartiesRepository {
     return mapParty(row);
   }
 
+  async listReconciliationSnapshots(
+    client?: PoolClient,
+  ): Promise<Array<{ partyId: string; code: string; currentBalance: string }>> {
+    const result = await this.runQuery<
+      {
+        party_id: string;
+        code: string;
+        current_balance: string;
+      } & QueryResultRow
+    >(
+      `SELECT id::text AS party_id, code, current_balance::text AS current_balance
+         FROM parties
+        ORDER BY id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({
+      partyId: row.party_id,
+      code: row.code,
+      currentBalance: row.current_balance,
+    }));
+  }
+
   private runQuery<T extends QueryResultRow>(
     text: string,
     values: readonly unknown[],

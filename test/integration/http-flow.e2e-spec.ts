@@ -96,9 +96,9 @@ describe('HTTP flows (integration)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    if (app !== undefined) await app.close();
     await DatabaseService.closeInstance();
-    await db.close();
+    if (db !== undefined) await db.close();
   });
 
   function server(): Server {

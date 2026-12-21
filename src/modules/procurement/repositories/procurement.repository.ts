@@ -10,6 +10,7 @@ import {
 } from '../../../common/exceptions/domain-exceptions';
 import type {
   LandedCostMethod,
+  PurchaseInvoicePaidAmountRecord,
   ProcurementDocumentStatus,
   PurchaseInvoiceLineRecord,
   PurchaseInvoiceRecord,
@@ -119,6 +120,16 @@ interface PurchaseReturnLineRow extends QueryResultRow {
 
 interface TotalRow extends QueryResultRow {
   total: string;
+}
+
+interface InvoicePaidAmountRow extends QueryResultRow {
+  id: string;
+  paid_amount: string;
+}
+
+interface PartyBalanceImpactRow extends QueryResultRow {
+  party_id: string;
+  delta: string;
 }
 
 interface PostgresError {
@@ -529,6 +540,40 @@ export class ProcurementRepository {
       throw new Error(`${table} INSERT returned no row`);
     }
     return map(row);
+  }
+
+  async listInvoicePaidAmounts(client?: PoolClient): Promise<PurchaseInvoicePaidAmountRecord[]> {
+    const result = await this.runQuery<InvoicePaidAmountRow>(
+      `SELECT id::text AS id, paid_amount::text AS paid_amount
+         FROM purchase_invoices
+        ORDER BY id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({ id: row.id, paidAmount: row.paid_amount }));
+  }
+
+  async listPostedPartyBalanceImpacts(
+    client?: PoolClient,
+  ): Promise<Array<{ partyId: string; delta: string }>> {
+    const result = await this.runQuery<PartyBalanceImpactRow>(
+      `SELECT party_id, SUM(delta)::text AS delta
+         FROM (
+           SELECT supplier_id::text AS party_id, -total_amount AS delta
+             FROM purchase_invoices
+            WHERE status = 'POSTED'
+           UNION ALL
+           SELECT pi.supplier_id::text AS party_id, pr.total_amount AS delta
+             FROM purchase_returns pr
+             JOIN purchase_invoices pi ON pi.id = pr.purchase_invoice_id
+            WHERE pr.status = 'POSTED'
+         ) impacts
+        GROUP BY party_id
+        ORDER BY party_id`,
+      [],
+      client,
+    );
+    return result.rows.map((row) => ({ partyId: row.party_id, delta: row.delta }));
   }
 
   private runQuery<T extends QueryResultRow>(

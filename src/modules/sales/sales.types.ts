@@ -86,3 +86,14 @@ export interface SalesReturnWithLines {
   salesReturn: SalesReturnRecord;
   lines: SalesReturnLineRecord[];
 }
+
+export interface InvoicePaidAmountRecord {
+  id: string;
+  paidAmount: string;
+}
+
+export interface SalesInvoiceCogsReconciliation {
+  id: string;
+  totalCogs: string;
+  computedCogs: string;
+}

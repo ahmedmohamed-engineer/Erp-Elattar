@@ -138,6 +138,7 @@ function createRepositoryMock(): Mocked<InventoryRepository> {
     insertStockMovement: jest.fn(),
     findMovementById: jest.fn(),
     findReversalMovementId: jest.fn(),
+    listBatchReconciliation: jest.fn(),
   };
 }
 

@@ -102,3 +102,11 @@ export interface SalesReturnInboundInput {
   sourceLineId?: string;
   createdBy?: string;
 }
+
+export interface InventoryBatchReconciliation {
+  id: string;
+  batchNumber: string;
+  remainingQty: string;
+  ledgerTotal: string;
+  latestBalanceAfter: string | null;
+}

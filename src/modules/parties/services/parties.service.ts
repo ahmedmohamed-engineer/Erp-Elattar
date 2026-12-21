@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
+import type { PartyBalanceSnapshot } from '../../../common/reconciliation/reconciliation.types';
 import { EntityNotFoundException } from '../../../common/exceptions/domain-exceptions';
 import { PartiesRepository } from '../repositories/parties.repository';
 import type { PartyRecord } from '../parties.types';
@@ -40,5 +41,8 @@ export class PartiesService {
       MONEY_SCALE,
     );
     return this.partiesRepository.updateBalance(id, nextBalance, client);
+  }
+  async listBalanceSnapshots(client?: PoolClient): Promise<PartyBalanceSnapshot[]> {
+    return this.partiesRepository.listReconciliationSnapshots(client);
   }
 }
