@@ -7,7 +7,8 @@ export type AuditEntityType =
   | 'sales_invoice'
   | 'sales_return'
   | 'stock_movement'
-  | 'stock_adjustment';
+  | 'stock_adjustment'
+  | 'stock_transfer';
 
 export type AuditAction =
   | 'PAYMENT_CREATED'
@@ -27,7 +28,10 @@ export type AuditAction =
   | 'SALES_RETURN_POSTED'
   | 'STOCK_MOVEMENT_CREATED'
   | 'STOCK_MOVEMENT_REVERSED'
-  | 'STOCK_ADJUSTMENT';
+  | 'STOCK_ADJUSTMENT'
+  | 'STOCK_TRANSFER_CREATED'
+  | 'STOCK_TRANSFER_POSTED'
+  | 'STOCK_TRANSFER_REVERSED';
 
 export interface NewAuditLog {
   entityType: AuditEntityType;

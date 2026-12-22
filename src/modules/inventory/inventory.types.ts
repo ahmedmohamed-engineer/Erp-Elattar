@@ -91,6 +91,24 @@ export interface FefoAllocationResult {
   allocations: FefoAllocation[];
 }
 
+export interface TransferDestinationLayerInput {
+  warehouseId: string;
+  itemId: string;
+  sourceBatch: InventoryBatchRecord;
+  quantity: string;
+}
+
+export interface TransferInboundInput {
+  warehouseId: string;
+  itemId: string;
+  destinationBatchId: string;
+  quantity: string;
+  unitCost: string;
+  refId: string;
+  sourceLineId: string;
+  createdBy?: string;
+}
+
 export interface SalesReturnInboundInput {
   warehouseId: string;
   itemId: string;

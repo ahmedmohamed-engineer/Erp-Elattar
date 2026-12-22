@@ -83,5 +83,12 @@ jobs:
       - name: E2E tests
         run: pnpm test:e2e
 
+      - name: Create integration test database
+        run: |
+          node -e "const { Client } = require('pg'); (async () => { const client = new Client({ host: process.env.DATABASE_HOST, port: Number(process.env.DATABASE_PORT), user: process.env.DATABASE_USER, password: process.env.DATABASE_PASSWORD, database: 'postgres' }); await client.connect(); const existing = await client.query(\"SELECT 1 FROM pg_database WHERE datname = 'atara_erp_test'\"); if (existing.rowCount === 0) { await client.query('CREATE DATABASE atara_erp_test'); } await client.end(); })().catch((error) => { console.error(error); process.exit(1); });"
+
+      - name: Integration tests
+        run: pnpm test:integration
+
       - name: Build
         run: pnpm build

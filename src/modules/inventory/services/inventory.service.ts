@@ -36,6 +36,8 @@ import type {
   OutboundMovementType,
   SalesReturnInboundInput,
   StockMovementRecord,
+  TransferDestinationLayerInput,
+  TransferInboundInput,
   StockMovementType,
   StockRefType,
   WarehouseRecord,
@@ -687,6 +689,164 @@ export class InventoryService {
         tx.client,
       );
       return reversal;
+    });
+  }
+
+  async getActiveWarehouse(warehouseId: string, client?: PoolClient): Promise<WarehouseRecord> {
+    const warehouse = await this.inventoryRepository.findWarehouseById(warehouseId, client);
+    if (warehouse === null) {
+      throw new EntityNotFoundException('Warehouse', warehouseId);
+    }
+    if (!warehouse.isActive) {
+      throw new DomainValidationException('Warehouse is inactive', { warehouseId });
+    }
+    return warehouse;
+  }
+
+  async lockActiveWarehouse(warehouseId: string, client: PoolClient): Promise<WarehouseRecord> {
+    const warehouse = await this.inventoryRepository.lockWarehouseForUpdate(warehouseId, client);
+    if (warehouse === null) {
+      throw new EntityNotFoundException('Warehouse', warehouseId);
+    }
+    if (!warehouse.isActive) {
+      throw new DomainValidationException('Warehouse is inactive', { warehouseId });
+    }
+    return warehouse;
+  }
+
+  async getBatch(batchId: string, client?: PoolClient): Promise<InventoryBatchRecord> {
+    const batch = await this.inventoryRepository.findBatchById(batchId, client);
+    if (batch === null) {
+      throw new EntityNotFoundException('Inventory batch', batchId);
+    }
+    return batch;
+  }
+
+  async lockBatch(batchId: string, client: PoolClient): Promise<InventoryBatchRecord> {
+    const batch = await this.inventoryRepository.lockBatchForUpdate(batchId, client);
+    if (batch === null) {
+      throw new EntityNotFoundException('Inventory batch', batchId);
+    }
+    return batch;
+  }
+
+  async findOrCreateTransferDestinationBatch(
+    input: TransferDestinationLayerInput,
+    client: PoolClient,
+  ): Promise<InventoryBatchRecord> {
+    const reusable = await this.inventoryRepository.findReusableDestinationBatchForUpdate(
+      {
+        warehouseId: input.warehouseId,
+        itemId: input.itemId,
+        batchNumber: input.sourceBatch.batchNumber,
+        unitCost: input.sourceBatch.unitCost,
+        productionDate: input.sourceBatch.productionDate,
+        expiryDate: input.sourceBatch.expiryDate,
+      },
+      client,
+    );
+    if (reusable !== null) {
+      return reusable;
+    }
+    const quantity = DecimalMath.of(input.quantity);
+    if (!quantity.gt(0)) {
+      throw new InvalidQuantityException('Quantity must be greater than zero', {
+        itemId: input.itemId,
+      });
+    }
+    return this.inventoryRepository.insertBatch(
+      {
+        warehouseId: input.warehouseId,
+        itemId: input.itemId,
+        batchNumber: input.sourceBatch.batchNumber,
+        unitCost: input.sourceBatch.unitCost,
+        initialQty: DecimalMath.toScaledString(quantity, QUANTITY_SCALE),
+        remainingQty: DecimalMath.toScaledString('0', QUANTITY_SCALE),
+        productionDate: input.sourceBatch.productionDate,
+        expiryDate: input.sourceBatch.expiryDate,
+      },
+      client,
+    );
+  }
+
+  async recordTransferInbound(
+    input: TransferInboundInput,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, input.createdBy);
+      const item = await this.catalogService.getItem(input.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(input.warehouseId, tx.client);
+      if (input.refId.trim() === '') {
+        throw new DomainValidationException('Transfer inbound requires a transfer reference', {
+          refId: input.refId,
+        });
+      }
+
+      const quantity = DecimalMath.of(input.quantity);
+      if (!quantity.gt(0)) {
+        throw new InvalidQuantityException('Quantity must be greater than zero', {
+          itemId: input.itemId,
+        });
+      }
+      const baseQty = DecimalMath.toScaledString(quantity, QUANTITY_SCALE);
+      const unitCost = normalizeNonNegative(input.unitCost, 'Unit cost', COST_SCALE);
+      const batch = await this.inventoryRepository.lockBatchForUpdate(
+        input.destinationBatchId,
+        tx.client,
+      );
+      if (batch === null) {
+        throw new EntityNotFoundException('Inventory batch', input.destinationBatchId);
+      }
+      if (batch.warehouseId !== input.warehouseId || batch.itemId !== input.itemId) {
+        throw new DomainValidationException('Batch does not belong to the warehouse/item', {
+          batchId: batch.id,
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+        });
+      }
+
+      const balanceAfter = DecimalMath.toScaledString(
+        DecimalMath.add(DecimalMath.of(batch.remainingQty), DecimalMath.of(baseQty)),
+        QUANTITY_SCALE,
+      );
+      const movement = await this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+          batchId: batch.id,
+          movementType: 'TRANSFER_IN',
+          refType: 'STOCK_TRANSFER',
+          refId: input.refId,
+          qtyChange: baseQty,
+          costSnapshot: unitCost,
+          balanceAfter,
+          createdBy: actorId,
+          sourceLineId: input.sourceLineId,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: movement.id,
+          action: 'STOCK_MOVEMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            movementType: movement.movementType,
+            batchId: movement.batchId,
+            itemId: movement.itemId,
+            warehouseId: movement.warehouseId,
+            qtyChange: movement.qtyChange,
+            refType: movement.refType,
+            refId: movement.refId,
+          },
+        },
+        tx.client,
+      );
+      return movement;
     });
   }
 
