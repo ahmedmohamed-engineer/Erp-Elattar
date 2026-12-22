@@ -162,6 +162,8 @@ function createInventoryMock(): Mocked<InventoryService> {
     adjustStock: jest.fn(),
     findOrCreateTransferDestinationBatch: jest.fn(),
     recordTransferInbound: jest.fn(),
+    findOrCreateRepackOutputBatch: jest.fn(),
+    recordRepackInbound: jest.fn(),
     reconcileBatches: jest.fn(),
   };
 }

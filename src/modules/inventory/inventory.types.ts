@@ -109,6 +109,27 @@ export interface TransferInboundInput {
   createdBy?: string;
 }
 
+export interface RepackOutputLayerInput {
+  warehouseId: string;
+  itemId: string;
+  batchNumber: string;
+  unitCost: string;
+  productionDate: string | null;
+  expiryDate: string | null;
+  quantity: string;
+}
+
+export interface RepackInboundInput {
+  warehouseId: string;
+  itemId: string;
+  destinationBatchId: string;
+  quantity: string;
+  unitCost: string;
+  refId: string;
+  sourceLineId: string;
+  createdBy?: string;
+}
+
 export interface SalesReturnInboundInput {
   warehouseId: string;
   itemId: string;
