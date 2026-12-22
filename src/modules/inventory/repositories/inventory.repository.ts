@@ -35,6 +35,15 @@ export interface NewBatch {
   expiryDate: string | null;
 }
 
+export interface ReusableDestinationBatchQuery {
+  warehouseId: string;
+  itemId: string;
+  batchNumber: string;
+  unitCost: string;
+  productionDate: string | null;
+  expiryDate: string | null;
+}
+
 export interface NewStockMovement {
   warehouseId: string;
   itemId: string;
@@ -201,6 +210,19 @@ export class InventoryRepository {
     return row === undefined ? null : mapWarehouse(row);
   }
 
+  async lockWarehouseForUpdate(id: string, client: PoolClient): Promise<WarehouseRecord | null> {
+    const result = await this.runQuery<WarehouseRow>(
+      `SELECT id, code, name_ar, name_en, is_active, created_at, updated_at
+         FROM warehouses
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapWarehouse(row);
+  }
+
   async listWarehouses(client?: PoolClient): Promise<WarehouseRecord[]> {
     const result = await this.runQuery<WarehouseRow>(
       `SELECT id, code, name_ar, name_en, is_active, created_at, updated_at
@@ -298,6 +320,37 @@ export class InventoryRepository {
       client,
     );
     return result.rows.map(mapBatch);
+  }
+
+  async findReusableDestinationBatchForUpdate(
+    input: ReusableDestinationBatchQuery,
+    client: PoolClient,
+  ): Promise<InventoryBatchRecord | null> {
+    const result = await this.runQuery<InventoryBatchRow>(
+      `SELECT ${BATCH_COLUMNS}
+         FROM inventory_batches
+        WHERE warehouse_id = $1
+          AND item_id = $2
+          AND batch_number = $3
+          AND unit_cost = $4
+          AND production_date IS NOT DISTINCT FROM $5::date
+          AND expiry_date IS NOT DISTINCT FROM $6::date
+          AND status = 'ACTIVE'
+        ORDER BY received_at ASC, id ASC
+        LIMIT 1
+        FOR UPDATE`,
+      [
+        input.warehouseId,
+        input.itemId,
+        input.batchNumber,
+        input.unitCost,
+        input.productionDate,
+        input.expiryDate,
+      ],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapBatch(row);
   }
 
   async insertBatch(input: NewBatch, client: PoolClient): Promise<InventoryBatchRecord> {

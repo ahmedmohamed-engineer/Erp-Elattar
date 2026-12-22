@@ -4,7 +4,7 @@ Authoritative engineering reference for all Phase 2 module work (`feat/phase-2-*
 
 **Sources of truth** (in priority order): [`ARCHITECTURE.md`](./ARCHITECTURE.md) for engineering rules,
 [`../diagrams/SCHEMA_SPEC.md`](../diagrams/SCHEMA_SPEC.md) for the logical/physical schema,
-`src/database/migrations/0001_enums.sql` … `0005_triggers.sql` for the implemented schema,
+`src/database/migrations/0001_enums.sql` … `0008_sales_posting_integrity.sql` for the implemented schema,
 `src/common/` for the shared kernel, and `src/modules/catalog/` as the reference module implementation.
 
 ---
@@ -13,8 +13,11 @@ Authoritative engineering reference for all Phase 2 module work (`feat/phase-2-*
 
 ### 1.1 Phase 1 — Database platform
 
-- Migrations `0001_enums.sql` … `0005_triggers.sql` create the ERD entities plus `idempotency_keys`,
-  native PostgreSQL enums, composite/partial indexes, PL/pgSQL functions, and triggers.
+- Migrations `0001_enums.sql` … `0008_sales_posting_integrity.sql` create the ERD entities plus
+  `idempotency_keys`, native PostgreSQL enums, composite/partial indexes, PL/pgSQL functions, and
+  triggers. Migrations `0006_stock_movement_allocation_index.sql` through
+  `0008_sales_posting_integrity.sql` add stock movement allocation indexing, reversal/adjustment
+  integrity, and sales posting guards.
 - Append-only ledgers: `stock_movements`, `treasury_transactions`, `audit_logs`
   (`reject_ledger_mutation` rejects `UPDATE`/`DELETE`).
 - Materialized balances change only under row locks inside triggers:
