@@ -128,12 +128,14 @@ function stockMovement(overrides: Partial<StockMovementRecord> = {}): StockMovem
 function createRepositoryMock(): Mocked<InventoryRepository> {
   return {
     findWarehouseById: jest.fn(),
+    lockWarehouseForUpdate: jest.fn(),
     listWarehouses: jest.fn(),
     insertWarehouse: jest.fn(),
     findBatchById: jest.fn(),
     listBatches: jest.fn(),
     lockEligibleBatchesForUpdate: jest.fn(),
     lockBatchForUpdate: jest.fn(),
+    findReusableDestinationBatchForUpdate: jest.fn(),
     insertBatch: jest.fn(),
     insertStockMovement: jest.fn(),
     findMovementById: jest.fn(),
