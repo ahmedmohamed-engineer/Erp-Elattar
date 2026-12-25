@@ -9,7 +9,8 @@ export type AuditEntityType =
   | 'stock_movement'
   | 'stock_adjustment'
   | 'stock_transfer'
-  | 'repack_order';
+  | 'repack_order'
+  | 'opening_balance';
 
 export type AuditAction =
   | 'PAYMENT_CREATED'
@@ -35,7 +36,9 @@ export type AuditAction =
   | 'STOCK_TRANSFER_REVERSED'
   | 'REPACK_ORDER_CREATED'
   | 'REPACK_ORDER_POSTED'
-  | 'REPACK_ORDER_REVERSED';
+  | 'REPACK_ORDER_REVERSED'
+  | 'OPENING_BALANCE_POSTED'
+  | 'OPENING_BALANCE_REVERSED';
 
 export interface NewAuditLog {
   entityType: AuditEntityType;

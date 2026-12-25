@@ -118,3 +118,13 @@ export interface TreasuryOrphanTransaction {
   refType: TreasuryRefType;
   refId: string | null;
 }
+
+export interface OpeningBalanceTreasuryPostingInput {
+  accountId: string;
+  direction: PaymentDirection;
+  amount: string;
+  refId: string;
+  sourceLineId: string;
+  createdBy?: string;
+  reversesTransactionId?: string | null;
+}

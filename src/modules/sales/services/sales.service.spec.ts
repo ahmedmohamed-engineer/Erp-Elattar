@@ -255,6 +255,8 @@ function createInventoryMock(): Mocked<InventoryService> {
     reverseMovement: jest.fn(),
     adjustStock: jest.fn(),
     reconcileBatches: jest.fn(),
+    recordOpeningBalanceLine: jest.fn(),
+    reverseOpeningBalanceMovement: jest.fn(),
   };
 }
 
