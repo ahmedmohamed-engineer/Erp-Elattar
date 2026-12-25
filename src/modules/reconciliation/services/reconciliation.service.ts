@@ -16,6 +16,7 @@ import {
   type TransactionRunner,
 } from '../../../common/transactions/transaction-runner';
 import { InventoryService } from '../../inventory/services/inventory.service';
+import { OpeningBalancesService } from '../../opening-balances/services/opening-balances.service';
 import { PartiesService } from '../../parties/services/parties.service';
 import { ProcurementService } from '../../procurement/services/procurement.service';
 import { SalesService } from '../../sales/services/sales.service';
@@ -31,6 +32,7 @@ export class ReconciliationService {
     private readonly salesService: SalesService,
     private readonly procurementService: ProcurementService,
     private readonly partiesService: PartiesService,
+    private readonly openingBalancesService: OpeningBalancesService,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
     @Optional() private readonly metricsService?: OperationalMetricsService,
   ) {}
@@ -71,6 +73,10 @@ export class ReconciliationService {
     const salesPartyImpacts = await this.salesService.listPostedPartyBalanceImpacts(client);
     const purchasePartyImpacts =
       await this.procurementService.listPostedPartyBalanceImpacts(client);
+    const openingBalancePartyImpacts =
+      await this.openingBalancesService.listPostedPartyBalanceImpacts(client);
+    const openingTreasuryDiscrepancies =
+      await this.openingBalancesService.reconcileTreasuryDocuments(client);
     const salesPaidDiscrepancies = await this.salesService.reconcilePaidAmounts(
       allocationTotals,
       client,
@@ -84,12 +90,14 @@ export class ReconciliationService {
       ...paymentImpacts,
       ...salesPartyImpacts,
       ...purchasePartyImpacts,
+      ...openingBalancePartyImpacts,
     ]);
 
     const discrepancies = [
       ...inventoryDiscrepancies,
       ...accountDiscrepancies,
       ...documentDiscrepancies,
+      ...openingTreasuryDiscrepancies,
       ...salesPaidDiscrepancies,
       ...purchasePaidDiscrepancies,
       ...partyDiscrepancies,

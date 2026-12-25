@@ -33,6 +33,9 @@ import type {
   InboundMovementType,
   InventoryBatchRecord,
   InventoryBatchReconciliation,
+  OpeningBalanceStockPostingInput,
+  OpeningBalanceStockPostingResult,
+  OpeningBalanceStockReversalInput,
   OutboundMovementType,
   RepackInboundInput,
   RepackOutputLayerInput,
@@ -634,6 +637,15 @@ export class InventoryService {
           { movementId, movementType: original.movementType },
         );
       }
+      if (
+        original.movementType === 'OPENING_BALANCE' &&
+        (original.refId !== null || original.sourceLineId !== null)
+      ) {
+        throw new DomainValidationException(
+          'Document-backed opening balance movements must be reversed through the opening balance document',
+          { movementId, refId: original.refId, sourceLineId: original.sourceLineId },
+        );
+      }
 
       const existingReversalId = await this.inventoryRepository.findReversalMovementId(
         original.id,
@@ -668,6 +680,202 @@ export class InventoryService {
           ),
           createdBy: actorId,
           sourceLineId: original.sourceLineId,
+          reversesMovementId: original.id,
+        },
+        tx.client,
+      );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: reversal.id,
+          action: 'STOCK_MOVEMENT_REVERSED',
+          userId: actorId,
+          newValues: {
+            originalMovementId: original.id,
+            reversalMovementId: reversal.id,
+            movementType: reversal.movementType,
+            batchId: reversal.batchId,
+            itemId: reversal.itemId,
+            warehouseId: reversal.warehouseId,
+            qtyChange: reversal.qtyChange,
+          },
+        },
+        tx.client,
+      );
+      return reversal;
+    });
+  }
+
+  async recordOpeningBalanceLine(
+    input: OpeningBalanceStockPostingInput,
+    context?: TransactionContext,
+  ): Promise<OpeningBalanceStockPostingResult> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, input.createdBy);
+      const item = await this.catalogService.getItem(input.itemId, tx.client);
+      this.assertStockedItem(item);
+      await this.assertActiveWarehouse(input.warehouseId, tx.client);
+
+      const entered = DecimalMath.of(input.quantity);
+      if (!entered.gt(0)) {
+        throw new InvalidQuantityException('Quantity must be greater than zero', {
+          enteredQty: input.quantity,
+          uomId: input.uomId,
+        });
+      }
+      const enteredQty = DecimalMath.toScaledString(entered, QUANTITY_SCALE);
+      const uomId = input.uomId ?? item.baseUomId;
+      const baseQty = await this.toBaseQuantity(input.itemId, enteredQty, uomId, tx.client);
+      const unitCost = normalizeNonNegative(input.unitCost, 'Unit cost', COST_SCALE);
+      const batchNumber = input.batchNumber.trim();
+      if (batchNumber === '') {
+        throw new DomainValidationException('Batch number must not be empty', {
+          itemId: input.itemId,
+        });
+      }
+      this.assertDates(input.productionDate, input.expiryDate);
+      if (input.refId.trim() === '' || input.sourceLineId.trim() === '') {
+        throw new DomainValidationException(
+          'Opening balance stock lines require document and line references',
+          { refId: input.refId, sourceLineId: input.sourceLineId },
+        );
+      }
+
+      const batch = await this.inventoryRepository.insertBatch(
+        {
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+          batchNumber,
+          unitCost,
+          initialQty: baseQty,
+          remainingQty: DecimalMath.toScaledString('0', QUANTITY_SCALE),
+          productionDate: input.productionDate ?? null,
+          expiryDate: input.expiryDate ?? null,
+        },
+        tx.client,
+      );
+
+      const movement = await this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: input.warehouseId,
+          itemId: input.itemId,
+          batchId: batch.id,
+          movementType: 'OPENING_BALANCE',
+          refType: 'OPENING_BALANCE',
+          refId: input.refId,
+          qtyChange: baseQty,
+          costSnapshot: unitCost,
+          balanceAfter: baseQty,
+          createdBy: actorId,
+          sourceLineId: input.sourceLineId,
+          reversesMovementId: null,
+        },
+        tx.client,
+      );
+      await this.auditService.record(
+        {
+          entityType: 'stock_movement',
+          entityId: movement.id,
+          action: 'STOCK_MOVEMENT_CREATED',
+          userId: actorId,
+          newValues: {
+            movementType: movement.movementType,
+            batchId: movement.batchId,
+            itemId: movement.itemId,
+            warehouseId: movement.warehouseId,
+            qtyChange: movement.qtyChange,
+            refType: movement.refType,
+            refId: movement.refId,
+          },
+        },
+        tx.client,
+      );
+      return { movement, uomId, enteredQty, baseQty, unitCost };
+    });
+  }
+
+  async reverseOpeningBalanceMovement(
+    input: OpeningBalanceStockReversalInput,
+    context?: TransactionContext,
+  ): Promise<StockMovementRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, input.createdBy);
+      if (input.refId.trim() === '' || input.sourceLineId.trim() === '') {
+        throw new DomainValidationException(
+          'Opening balance stock reversals require document and line references',
+          { refId: input.refId, sourceLineId: input.sourceLineId },
+        );
+      }
+
+      const original = await this.inventoryRepository.findMovementById(input.movementId, tx.client);
+      if (original === null) {
+        throw new EntityNotFoundException('Stock movement', input.movementId);
+      }
+      if (
+        original.movementType !== 'OPENING_BALANCE' ||
+        original.refType !== 'OPENING_BALANCE' ||
+        original.refId === null ||
+        original.sourceLineId === null
+      ) {
+        throw new DomainValidationException(
+          'Only document-backed opening balance movements can be reversed through an opening balance',
+          { movementId: input.movementId, movementType: original.movementType },
+        );
+      }
+
+      const existingReversalId = await this.inventoryRepository.findReversalMovementId(
+        original.id,
+        tx.client,
+      );
+      if (existingReversalId !== null) {
+        throw new DuplicateResourceException(
+          'Stock movement reversal',
+          'reverses_movement_id',
+          original.id,
+          { existingReversalId },
+        );
+      }
+
+      const originalQty = DecimalMath.of(original.qtyChange);
+      if (!originalQty.gt(0)) {
+        throw new DomainValidationException(
+          'Opening balance stock movement must have a positive quantity',
+          {
+            movementId: original.id,
+          },
+        );
+      }
+      const batch = await this.inventoryRepository.lockBatchForUpdate(original.batchId, tx.client);
+      if (batch === null) {
+        throw new EntityNotFoundException('Inventory batch', original.batchId);
+      }
+      const available = DecimalMath.of(batch.remainingQty);
+      if (available.lt(originalQty)) {
+        throw new InsufficientStockException(available.toString(), original.qtyChange, {
+          batchId: batch.id,
+          warehouseId: batch.warehouseId,
+          itemId: batch.itemId,
+          movementId: original.id,
+        });
+      }
+
+      const reversalQty = originalQty.neg();
+      const reversal = await this.inventoryRepository.insertStockMovement(
+        {
+          warehouseId: original.warehouseId,
+          itemId: original.itemId,
+          batchId: original.batchId,
+          movementType: 'REVERSAL_OUT',
+          refType: 'OPENING_BALANCE',
+          refId: input.refId,
+          qtyChange: DecimalMath.toScaledString(reversalQty, QUANTITY_SCALE),
+          costSnapshot: original.costSnapshot,
+          balanceAfter: DecimalMath.toScaledString(
+            DecimalMath.add(available, reversalQty),
+            QUANTITY_SCALE,
+          ),
+          createdBy: actorId,
+          sourceLineId: input.sourceLineId,
           reversesMovementId: original.id,
         },
         tx.client,

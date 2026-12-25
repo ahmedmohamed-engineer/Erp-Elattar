@@ -162,6 +162,8 @@ function createInventoryMock(): Mocked<InventoryService> {
     findOrCreateRepackOutputBatch: jest.fn(),
     recordRepackInbound: jest.fn(),
     reconcileBatches: jest.fn(),
+    recordOpeningBalanceLine: jest.fn(),
+    reverseOpeningBalanceMovement: jest.fn(),
   };
 }
 

@@ -71,6 +71,7 @@ describe('Schema invariants (integration)', () => {
       '0006_stock_movement_allocation_index',
       '0007_reversals_adjustments',
       '0008_sales_posting_integrity',
+      '0009_opening_balances',
     ]);
   });
 

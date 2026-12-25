@@ -12,6 +12,10 @@ const MIGRATIONS_DIRECTORY = join(__dirname, '../../src/database/migrations');
 const TEST_TABLES = [
   'audit_logs',
   'idempotency_keys',
+  'opening_balance_treasury_lines',
+  'opening_balance_party_lines',
+  'opening_balance_stock_lines',
+  'opening_balances',
   'treasury_transactions',
   'payment_allocations',
   'expenses',

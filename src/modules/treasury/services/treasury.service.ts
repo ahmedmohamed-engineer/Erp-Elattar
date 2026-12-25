@@ -31,6 +31,7 @@ import type {
   ExpenseRecord,
   FinancialAccountRecord,
   PaymentAllocationRecord,
+  OpeningBalanceTreasuryPostingInput,
   PaymentRecord,
   PostExpenseResult,
   PostPaymentResult,
@@ -308,6 +309,51 @@ export class TreasuryService {
         tx.client,
       );
       return { payment: posted, treasuryTransaction };
+    });
+  }
+
+  async postOpeningBalanceLine(
+    input: OpeningBalanceTreasuryPostingInput,
+    context?: TransactionContext,
+  ): Promise<TreasuryTransactionRecord> {
+    return this.runInTransaction(context, async (tx: TransactionContext) => {
+      const actorId = resolveActorId(tx, input.createdBy);
+      if (input.refId.trim() === '' || input.sourceLineId.trim() === '') {
+        throw new DomainValidationException(
+          'Opening balance treasury lines require document and line references',
+          { refId: input.refId, sourceLineId: input.sourceLineId },
+        );
+      }
+      const account = await this.treasuryRepository.lockAccountForUpdate(
+        input.accountId,
+        tx.client,
+      );
+      if (account === null) {
+        throw new EntityNotFoundException('Financial account', input.accountId);
+      }
+
+      const amount = normalizePositive(input.amount, 'Opening balance amount');
+      const isInbound = input.direction === 'IN';
+      const signedAmount = isInbound ? DecimalMath.of(amount) : DecimalMath.of(amount).neg();
+      const balance = DecimalMath.of(account.currentBalance);
+
+      return this.treasuryRepository.insertTreasuryTransaction(
+        {
+          accountId: account.id,
+          txnType: isInbound ? 'CASH_IN' : 'CASH_OUT',
+          amountSigned: DecimalMath.toScaledString(signedAmount, MONEY_SCALE),
+          balanceAfter: DecimalMath.toScaledString(
+            DecimalMath.add(balance, signedAmount),
+            MONEY_SCALE,
+          ),
+          refType: 'OPENING_BALANCE',
+          refId: input.refId,
+          createdBy: actorId,
+          sourceLineId: input.sourceLineId,
+          reversesTransactionId: input.reversesTransactionId ?? null,
+        },
+        tx.client,
+      );
     });
   }
 
