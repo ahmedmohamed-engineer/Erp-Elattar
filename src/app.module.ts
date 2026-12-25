@@ -11,6 +11,7 @@ import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
+import { OpeningBalancesModule } from './modules/opening-balances/opening-balances.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { ReconciliationModule } from './modules/reconciliation/reconciliation.module';
 import { RepackingModule } from './modules/repacking/repacking.module';
@@ -30,6 +31,7 @@ import { AppController } from './app.controller';
     ProcurementModule,
     SalesModule,
     TreasuryModule,
+    OpeningBalancesModule,
     ReconciliationModule,
     AuthModule,
     AuditModule,

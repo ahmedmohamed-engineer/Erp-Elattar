@@ -149,3 +149,32 @@ export interface InventoryBatchReconciliation {
   ledgerTotal: string;
   latestBalanceAfter: string | null;
 }
+
+export interface OpeningBalanceStockPostingInput {
+  warehouseId: string;
+  itemId: string;
+  batchNumber: string;
+  uomId?: string;
+  quantity: string;
+  unitCost: string;
+  productionDate?: string;
+  expiryDate?: string;
+  refId: string;
+  sourceLineId: string;
+  createdBy?: string;
+}
+
+export interface OpeningBalanceStockPostingResult {
+  movement: StockMovementRecord;
+  uomId: string;
+  enteredQty: string;
+  baseQty: string;
+  unitCost: string;
+}
+
+export interface OpeningBalanceStockReversalInput {
+  movementId: string;
+  refId: string;
+  sourceLineId: string;
+  createdBy?: string;
+}
