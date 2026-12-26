@@ -148,6 +148,7 @@ function createInventoryMock(): Mocked<InventoryService> {
   return {
     createWarehouse: jest.fn(),
     listWarehouses: jest.fn(),
+    updateWarehouse: jest.fn(),
     getWarehouse: jest.fn(),
     getActiveWarehouse: jest.fn(),
     lockActiveWarehouse: jest.fn(),

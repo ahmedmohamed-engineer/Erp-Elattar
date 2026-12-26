@@ -22,6 +22,8 @@ import { CatalogService } from '../../catalog/services/catalog.service';
 import type { AdjustStockDto } from '../dto/adjust-stock.dto';
 import type { CreateWarehouseDto } from '../dto/create-warehouse.dto';
 import type { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
+import type { ListWarehousesQueryDto } from '../dto/list-warehouses-query.dto';
+import type { UpdateWarehouseDto } from '../dto/update-warehouse.dto';
 import type { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
 import type { RecordOutboundMovementDto } from '../dto/record-outbound-movement.dto';
 import type { ReverseMovementDto } from '../dto/reverse-movement.dto';
@@ -47,10 +49,13 @@ import type {
   StockRefType,
   WarehouseRecord,
 } from '../inventory.types';
+import type { WarehousePage } from '../repositories/inventory.repository';
 import { InventoryRepository } from '../repositories/inventory.repository';
 
 const QUANTITY_SCALE = 6;
 const COST_SCALE = 6;
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 const INBOUND_REF_TYPE: Record<InboundMovementType, StockRefType> = {
   PURCHASE_IN: 'PURCHASE_INVOICE',
@@ -82,6 +87,35 @@ function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
 }
 
+function normalizeWarehouseCode(value: string): string {
+  const normalized = normalizeCode(value);
+  if (normalized === '') {
+    throw new DomainValidationException('Warehouse code must not be blank');
+  }
+  return normalized;
+}
+
+function normalizeWarehouseName(value: string, field: string): string {
+  const normalized = value.trim();
+  if (normalized === '') {
+    throw new DomainValidationException(`Warehouse ${field} must not be blank`);
+  }
+  return normalized;
+}
+
+function normalizeOptionalText(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const normalized = value.trim();
+  return normalized === '' ? null : normalized;
+}
+
+export interface ListWarehousesResult extends WarehousePage {
+  page: number;
+  pageSize: number;
+}
+
 function normalizeNonNegative(value: string, field: string, scale: number): string {
   const amount = DecimalMath.of(value);
   if (amount.isNegative()) {
@@ -105,27 +139,120 @@ export class InventoryService {
 
   async createWarehouse(dto: CreateWarehouseDto): Promise<WarehouseRecord> {
     return this.transactionRunner.run(async (tx: TransactionContext) => {
-      return this.inventoryRepository.insertWarehouse(
-        {
-          code: normalizeCode(dto.code),
-          nameAr: dto.nameAr.trim(),
-          nameEn: dto.nameEn === undefined || dto.nameEn.trim() === '' ? null : dto.nameEn.trim(),
-        },
-        tx.client,
-      );
+      const input = {
+        code: normalizeWarehouseCode(dto.code),
+        nameAr: normalizeWarehouseName(dto.nameAr, 'nameAr'),
+        nameEn: normalizeOptionalText(dto.nameEn),
+      };
+      await this.assertWarehouseUnique(input, tx.client);
+      return this.inventoryRepository.insertWarehouse(input, tx.client);
     });
   }
 
-  async listWarehouses(): Promise<WarehouseRecord[]> {
-    return this.inventoryRepository.listWarehouses();
+  async listWarehouses(query: ListWarehousesQueryDto = {}): Promise<ListWarehousesResult> {
+    const pageSize = query.limit ?? query.pageSize ?? DEFAULT_PAGE_SIZE;
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+      throw new DomainValidationException('Pagination limit must be between 1 and 100', {
+        limit: pageSize,
+      });
+    }
+
+    const page = query.page ?? 1;
+    if (!Number.isInteger(page) || page < 1) {
+      throw new DomainValidationException('Pagination page must be a positive integer', { page });
+    }
+
+    const offset = query.offset ?? (page - 1) * pageSize;
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new DomainValidationException('Pagination offset must be a non-negative integer', {
+        offset,
+      });
+    }
+
+    const effectivePage = query.offset === undefined ? page : Math.floor(offset / pageSize) + 1;
+    const search = normalizeOptionalText(query.search) ?? undefined;
+    const code = query.code === undefined ? undefined : normalizeWarehouseCode(query.code);
+    const result = await this.inventoryRepository.listWarehouses({
+      ...(code === undefined ? {} : { code }),
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(search === undefined ? {} : { search }),
+      limit: pageSize,
+      offset,
+    });
+
+    return {
+      items: result.items,
+      total: result.total,
+      page: effectivePage,
+      pageSize,
+    };
   }
 
-  async getWarehouse(id: string): Promise<WarehouseRecord> {
-    const warehouse = await this.inventoryRepository.findWarehouseById(id);
+  async getWarehouse(id: string, client?: PoolClient): Promise<WarehouseRecord> {
+    const warehouse = await this.inventoryRepository.findWarehouseById(id, client);
     if (warehouse === null) {
       throw new EntityNotFoundException('Warehouse', id);
     }
     return warehouse;
+  }
+
+  async updateWarehouse(id: string, dto: UpdateWarehouseDto): Promise<WarehouseRecord> {
+    return this.transactionRunner.run(async (tx: TransactionContext) => {
+      const existing = await this.inventoryRepository.lockWarehouseForUpdate(id, tx.client);
+      if (existing === null) {
+        throw new EntityNotFoundException('Warehouse', id);
+      }
+
+      const changes: {
+        code?: string;
+        nameAr?: string;
+        nameEn?: string | null;
+        isActive?: boolean;
+      } = {};
+      if (dto.code !== undefined) {
+        changes.code = normalizeWarehouseCode(dto.code);
+      }
+      if (dto.nameAr !== undefined) {
+        changes.nameAr = normalizeWarehouseName(dto.nameAr, 'nameAr');
+      }
+      if (dto.nameEn !== undefined) {
+        changes.nameEn = normalizeOptionalText(dto.nameEn);
+      }
+      if (dto.isActive !== undefined) {
+        changes.isActive = dto.isActive;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        throw new DomainValidationException('At least one field must be provided for update');
+      }
+
+      await this.assertWarehouseUnique(
+        {
+          ...(changes.code === undefined ? {} : { code: changes.code }),
+          ...(changes.nameAr === undefined ? {} : { nameAr: changes.nameAr }),
+          ...(changes.nameEn === undefined ? {} : { nameEn: changes.nameEn }),
+          excludeId: id,
+        },
+        tx.client,
+      );
+
+      return this.inventoryRepository.updateWarehouse(id, changes, tx.client);
+    });
+  }
+
+  private async assertWarehouseUnique(
+    filter: {
+      code?: string;
+      nameAr?: string;
+      nameEn?: string | null;
+      excludeId?: string;
+    },
+    client: PoolClient,
+  ): Promise<void> {
+    const conflict = await this.inventoryRepository.findWarehouseConflict(filter, client);
+    if (conflict !== null && conflict !== undefined) {
+      throw new DuplicateResourceException('Warehouse', conflict.field, conflict.value);
+    }
   }
 
   async listBatches(query: ListBatchesQueryDto): Promise<InventoryBatchRecord[]> {

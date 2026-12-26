@@ -24,6 +24,38 @@ export interface NewWarehouse {
   nameEn: string | null;
 }
 
+export interface WarehouseChanges {
+  code?: string;
+  nameAr?: string;
+  nameEn?: string | null;
+  isActive?: boolean;
+}
+
+export interface ListWarehousesFilter {
+  code?: string;
+  isActive?: boolean;
+  search?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface WarehousePage {
+  items: WarehouseRecord[];
+  total: number;
+}
+
+export interface WarehouseConflict {
+  field: 'code' | 'nameAr' | 'nameEn';
+  value: string;
+}
+
+export interface WarehouseConflictFilter {
+  code?: string;
+  nameAr?: string;
+  nameEn?: string | null;
+  excludeId?: string;
+}
+
 export interface NewBatch {
   warehouseId: string;
   itemId: string;
@@ -67,6 +99,10 @@ interface WarehouseRow extends QueryResultRow {
   is_active: boolean;
   created_at: Date;
   updated_at: Date;
+}
+
+interface WarehouseCountRow extends QueryResultRow {
+  total: number;
 }
 
 interface InventoryBatchRow extends QueryResultRow {
@@ -223,15 +259,116 @@ export class InventoryRepository {
     return row === undefined ? null : mapWarehouse(row);
   }
 
-  async listWarehouses(client?: PoolClient): Promise<WarehouseRecord[]> {
+  async listWarehouses(filter: ListWarehousesFilter, client?: PoolClient): Promise<WarehousePage> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (filter.code !== undefined) {
+      values.push(filter.code);
+      conditions.push(`code = $${values.length}`);
+    }
+    if (filter.isActive !== undefined) {
+      values.push(filter.isActive);
+      conditions.push(`is_active = $${values.length}`);
+    }
+    if (filter.search !== undefined && filter.search.trim() !== '') {
+      const escaped = filter.search.trim().replace(/[\\%_]/g, '\\$&');
+      values.push(`%${escaped}%`);
+      conditions.push(
+        `(code ILIKE $${values.length} ESCAPE '\\' OR name_ar ILIKE $${values.length} ESCAPE '\\' OR COALESCE(name_en, '') ILIKE $${values.length} ESCAPE '\\')`,
+      );
+    }
+
+    const whereClause = conditions.length === 0 ? '' : `WHERE ${conditions.join(' AND ')}`;
+    const countResult = await this.runQuery<WarehouseCountRow>(
+      `SELECT count(*)::int AS total FROM warehouses ${whereClause}`,
+      values,
+      client,
+    );
+    const total = countResult.rows[0]?.total ?? 0;
+
+    const listValues = [...values, filter.limit, filter.offset];
+    const limitParam = values.length + 1;
+    const offsetParam = values.length + 2;
     const result = await this.runQuery<WarehouseRow>(
       `SELECT id, code, name_ar, name_en, is_active, created_at, updated_at
          FROM warehouses
-        ORDER BY code`,
-      [],
+         ${whereClause}
+        ORDER BY code, id
+        LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      listValues,
       client,
     );
-    return result.rows.map(mapWarehouse);
+
+    return {
+      items: result.rows.map(mapWarehouse),
+      total,
+    };
+  }
+
+  async findWarehouseConflict(
+    filter: WarehouseConflictFilter,
+    client?: PoolClient,
+  ): Promise<WarehouseConflict | null> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (filter.code !== undefined) {
+      values.push(filter.code);
+      conditions.push(`code = $${values.length}`);
+    }
+    if (filter.nameAr !== undefined) {
+      values.push(filter.nameAr);
+      conditions.push(`lower(btrim(name_ar)) = lower(btrim($${values.length}))`);
+    }
+    if (filter.nameEn !== undefined && filter.nameEn !== null) {
+      values.push(filter.nameEn);
+      conditions.push(
+        `name_en IS NOT NULL AND lower(btrim(name_en)) = lower(btrim($${values.length}))`,
+      );
+    }
+    if (conditions.length === 0) {
+      return null;
+    }
+
+    const excludeClause = filter.excludeId === undefined ? '' : `AND id <> $${values.length + 1}`;
+    if (filter.excludeId !== undefined) {
+      values.push(filter.excludeId);
+    }
+    const result = await this.runQuery<WarehouseRow>(
+      `SELECT id, code, name_ar, name_en, is_active, created_at, updated_at
+         FROM warehouses
+        WHERE (${conditions.join(' OR ')}) ${excludeClause}
+        ORDER BY created_at, id`,
+      values,
+      client,
+    );
+
+    const rows = result.rows;
+    if (filter.code !== undefined) {
+      const row = rows.find((candidate) => candidate.code === filter.code);
+      if (row !== undefined) {
+        return { field: 'code', value: filter.code };
+      }
+    }
+    if (filter.nameAr !== undefined) {
+      const normalized = filter.nameAr.toLowerCase();
+      const row = rows.find((candidate) => candidate.name_ar.trim().toLowerCase() === normalized);
+      if (row !== undefined) {
+        return { field: 'nameAr', value: filter.nameAr };
+      }
+    }
+    if (filter.nameEn !== undefined && filter.nameEn !== null) {
+      const normalized = filter.nameEn.toLowerCase();
+      const row = rows.find(
+        (candidate) =>
+          candidate.name_en !== null && candidate.name_en.trim().toLowerCase() === normalized,
+      );
+      if (row !== undefined) {
+        return { field: 'nameEn', value: filter.nameEn };
+      }
+    }
+    return null;
   }
 
   async insertWarehouse(input: NewWarehouse, client?: PoolClient): Promise<WarehouseRecord> {
@@ -249,7 +386,63 @@ export class InventoryRepository {
       }
       return mapWarehouse(row);
     } catch (error: unknown) {
-      this.rethrowMapped(error, 'Warehouse');
+      this.rethrowMapped(error, 'Warehouse', 'code', input.code);
+    }
+  }
+
+  async updateWarehouse(
+    id: string,
+    changes: WarehouseChanges,
+    client?: PoolClient,
+  ): Promise<WarehouseRecord> {
+    const assignments: string[] = [];
+    const values: unknown[] = [];
+
+    if (changes.code !== undefined) {
+      values.push(changes.code);
+      assignments.push(`code = $${values.length}`);
+    }
+    if (changes.nameAr !== undefined) {
+      values.push(changes.nameAr);
+      assignments.push(`name_ar = $${values.length}`);
+    }
+    if (changes.nameEn !== undefined) {
+      values.push(changes.nameEn);
+      assignments.push(`name_en = $${values.length}`);
+    }
+    if (changes.isActive !== undefined) {
+      values.push(changes.isActive);
+      assignments.push(`is_active = $${values.length}`);
+    }
+
+    if (assignments.length === 0) {
+      throw new DomainValidationException('At least one field must be provided for update');
+    }
+
+    values.push(id);
+    const idParam = values.length;
+
+    try {
+      const result = await this.runQuery<WarehouseRow>(
+        `UPDATE warehouses
+            SET ${assignments.join(', ')}, updated_at = now()
+          WHERE id = $${idParam}
+          RETURNING id, code, name_ar, name_en, is_active, created_at, updated_at`,
+        values,
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('warehouses UPDATE returned no row');
+      }
+      return mapWarehouse(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(
+        error,
+        'Warehouse',
+        changes.code === undefined ? undefined : 'code',
+        changes.code ?? '',
+      );
     }
   }
 
@@ -490,14 +683,14 @@ export class InventoryRepository {
       : client.query<T>(text, [...values]);
   }
 
-  private rethrowMapped(error: unknown, resource: string): never {
+  private rethrowMapped(error: unknown, resource: string, field?: string, value?: string): never {
     if (isPostgresError(error)) {
       switch (error.code) {
         case '23505':
           throw new DuplicateResourceException(
             resource,
-            error.constraint ?? 'unique constraint',
-            error.detail ?? 'duplicate value',
+            field ?? error.constraint ?? 'unique constraint',
+            value === undefined || value === '' ? (error.detail ?? 'duplicate value') : value,
           );
         case '23503':
           throw new InvalidReferenceException(`${resource}: referenced record does not exist`, {
