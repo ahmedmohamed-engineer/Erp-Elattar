@@ -4,9 +4,17 @@ export interface ApiError {
   details?: Record<string, unknown>;
 }
 
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
 export interface ApiResponseMeta {
   timestamp: string;
   requestId?: string;
+  pagination?: PaginationMeta;
 }
 
 export interface ApiResponse<T> {
