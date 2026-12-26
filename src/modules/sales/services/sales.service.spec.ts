@@ -262,6 +262,10 @@ function createInventoryMock(): Mocked<InventoryService> {
 
 function createPartiesMock(): Mocked<PartiesService> {
   return {
+    listParties: jest.fn(),
+    createParty: jest.fn(),
+    getParty: jest.fn(),
+    updateParty: jest.fn(),
     findById: jest.fn(),
     lockForUpdate: jest.fn(),
     adjustBalance: jest.fn(),
