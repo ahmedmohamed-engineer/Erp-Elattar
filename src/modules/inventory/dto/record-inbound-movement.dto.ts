@@ -12,7 +12,6 @@ import type { InboundMovementType } from '../inventory.types';
 export const DECIMAL_STRING_PATTERN = /^\d+(\.\d+)?$/;
 
 export const INBOUND_MOVEMENT_TYPES: readonly InboundMovementType[] = [
-  'OPENING_BALANCE',
   'PURCHASE_IN',
   'SALES_RETURN_IN',
   'TRANSFER_IN',
@@ -51,9 +50,8 @@ export class RecordInboundMovementDto {
   @IsIn(INBOUND_MOVEMENT_TYPES)
   movementType!: InboundMovementType;
 
-  @IsOptional()
   @IsUUID()
-  refId?: string;
+  refId!: string;
 
   @IsOptional()
   @IsUUID()

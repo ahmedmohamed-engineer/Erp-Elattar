@@ -11,7 +11,6 @@ import {
 } from '../observability/request-context';
 
 const DEV_ACTOR_HEADER = 'x-actor-id';
-const DEV_ROLES_HEADER = 'x-actor-roles';
 const BEARER_PREFIX = 'Bearer ';
 
 function headerValue(value: string | string[] | undefined): string | undefined {
@@ -57,15 +56,7 @@ export class ActorContextMiddleware implements NestMiddleware {
     if (devActorId === undefined) {
       return null;
     }
-    const rolesValue = headerValue(request.headers[DEV_ROLES_HEADER]);
-    const roles =
-      rolesValue === undefined
-        ? []
-        : rolesValue
-            .split(',')
-            .map((role) => role.trim())
-            .filter((role) => role !== '');
 
-    return { actorId: devActorId, roles, authSource: 'dev_header', requestId };
+    return { actorId: devActorId, tokenVersion: 1, authSource: 'dev_header', requestId };
   }
 }

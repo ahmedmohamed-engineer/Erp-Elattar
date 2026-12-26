@@ -3,12 +3,12 @@ import { ActorContextService } from './actor-context.service';
 
 const actor: ActorContext = {
   actorId: 'user-1',
-  roles: ['admin'],
+  tokenVersion: 1,
   authSource: 'jwt',
   requestId: 'req-1',
 };
 
-const otherActor: ActorContext = { ...actor, actorId: 'user-2', roles: ['cashier'] };
+const otherActor: ActorContext = { ...actor, actorId: 'user-2', tokenVersion: 2 };
 
 function tick(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -23,8 +23,7 @@ describe('ActorContextService', () => {
     await service.run(actor, async () => {
       expect(service.get()).toEqual(actor);
       expect(service.getActorId()).toBe('user-1');
-      expect(service.hasRole('admin')).toBe(true);
-      expect(service.hasRole('cashier')).toBe(false);
+      expect(service.get()?.tokenVersion).toBe(1);
 
       await tick();
       expect(service.getActorId()).toBe('user-1');
@@ -51,9 +50,9 @@ describe('ActorContextService', () => {
   it('nested runs override and then restore the outer context', () => {
     service.run(actor, () => {
       service.run(otherActor, () => {
-        expect(service.getActorId()).toBe('user-2');
+        expect(service.get()?.tokenVersion).toBe(2);
       });
-      expect(service.getActorId()).toBe('user-1');
+      expect(service.get()?.tokenVersion).toBe(1);
     });
   });
 });

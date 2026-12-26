@@ -1,7 +1,7 @@
 import { Controller, Get, HttpStatus, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { Public, Roles } from '../auth/auth.decorators';
-import { ADMIN_ROLE } from '../auth/role-policies';
+import { Public, RequirePermission } from '../auth/auth.decorators';
+import { PERMISSIONS } from '../auth/permissions';
 import { ApiResponseFactory, type ApiResponse } from '../http/api-response';
 import type { OperationalMetricsSnapshot } from './operational-metrics.service';
 import { ObservabilityService, type ReadinessReport } from './observability.service';
@@ -26,7 +26,7 @@ export class ObservabilityController {
     return ApiResponseFactory.success(report, this.responseMeta());
   }
 
-  @Roles(ADMIN_ROLE)
+  @RequirePermission(PERMISSIONS.OBSERVABILITY_READ)
   @Get('metrics')
   metrics(): ApiResponse<OperationalMetricsSnapshot> {
     return ApiResponseFactory.success(this.observabilityService.metrics(), this.responseMeta());
