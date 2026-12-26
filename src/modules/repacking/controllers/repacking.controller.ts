@@ -8,11 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { Roles } from '../../../common/auth/auth.decorators';
-import {
-  INVENTORY_CONTROL_ROLES,
-  INVENTORY_OPERATION_ROLES,
-} from '../../../common/auth/role-policies';
+import { RequirePermission } from '../../../common/auth/auth.decorators';
+import { PERMISSIONS } from '../../../common/auth/permissions';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -29,7 +26,7 @@ export class RepackingController {
 
   @Post()
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_OPERATION_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_OPERATE)
   @Idempotent()
   async createOrder(@Body() dto: CreateRepackOrderDto): Promise<ApiResponse<RepackOrderWithLines>> {
     const order = await this.repackingService.createOrder(dto);
@@ -46,7 +43,7 @@ export class RepackingController {
 
   @Post(':orderId/post')
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_OPERATION_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_OPERATE)
   @Idempotent()
   async postOrder(
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
@@ -57,7 +54,7 @@ export class RepackingController {
 
   @Post(':orderId/reverse')
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_CONTROL_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_CONTROL)
   @Idempotent()
   async reverseOrder(
     @Param('orderId', new ParseUUIDPipe()) orderId: string,

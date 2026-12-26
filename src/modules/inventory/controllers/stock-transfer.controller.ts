@@ -8,11 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { Roles } from '../../../common/auth/auth.decorators';
-import {
-  INVENTORY_CONTROL_ROLES,
-  INVENTORY_OPERATION_ROLES,
-} from '../../../common/auth/role-policies';
+import { RequirePermission } from '../../../common/auth/auth.decorators';
+import { PERMISSIONS } from '../../../common/auth/permissions';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -29,7 +26,7 @@ export class StockTransferController {
 
   @Post()
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_OPERATION_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_OPERATE)
   @Idempotent()
   async createTransfer(
     @Body() dto: CreateStockTransferDto,
@@ -48,7 +45,7 @@ export class StockTransferController {
 
   @Post(':transferId/post')
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_OPERATION_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_OPERATE)
   @Idempotent()
   async postTransfer(
     @Param('transferId', new ParseUUIDPipe()) transferId: string,
@@ -59,7 +56,7 @@ export class StockTransferController {
 
   @Post(':transferId/reverse')
   @UseGuards(IdempotencyGuard)
-  @Roles(...INVENTORY_CONTROL_ROLES)
+  @RequirePermission(PERMISSIONS.INVENTORY_CONTROL)
   @Idempotent()
   async reverseTransfer(
     @Param('transferId', new ParseUUIDPipe()) transferId: string,

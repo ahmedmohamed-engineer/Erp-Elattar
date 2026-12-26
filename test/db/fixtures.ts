@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { PoolClient, QueryResultRow } from 'pg';
+import { defaultPermissionsForRole, isPermission } from '../../src/common/auth/permissions';
+import type { StockMovementRecord } from '../../src/modules/inventory/inventory.types';
 import type { IntegrationDatabase } from './harness';
 
 export function requireRow<T>(rows: readonly T[], label: string): T {
@@ -21,6 +24,7 @@ export interface SeedActorOptions {
   username?: string;
   permissions?: string[];
   isActive?: boolean;
+  passwordHash?: string;
 }
 
 export async function seedActor(
@@ -29,20 +33,34 @@ export async function seedActor(
 ): Promise<SeededActor> {
   const roleCode = options.roleCode ?? 'admin';
   const username = options.username ?? `user_${roleCode}`;
+  const permissions =
+    options.permissions === undefined
+      ? [...defaultPermissionsForRole(roleCode)]
+      : options.permissions;
+  for (const permission of permissions) {
+    if (!isPermission(permission)) {
+      throw new Error(`Unknown test permission: ${permission}`);
+    }
+  }
 
   const role = await db.query<{ id: string } & QueryResultRow>(
     `INSERT INTO roles (code, name_ar, permissions)
      VALUES ($1, $1, $2)
+     ON CONFLICT (code) DO UPDATE
+       SET permissions = CASE
+         WHEN $3::boolean THEN EXCLUDED.permissions
+         ELSE roles.permissions
+       END
      RETURNING id`,
-    [roleCode, options.permissions ?? []],
+    [roleCode, permissions, options.permissions !== undefined],
   );
   const roleRow = requireRow(role.rows, 'role');
 
   const user = await db.query<{ id: string } & QueryResultRow>(
     `INSERT INTO users (role_id, username, password_hash, full_name, is_active)
-     VALUES ($1, $2, 'not-used-in-tests', $2, $3)
+     VALUES ($1, $2, $3, $2, $4)
      RETURNING id`,
-    [roleRow.id, username, options.isActive ?? true],
+    [roleRow.id, username, options.passwordHash ?? 'not-used-in-tests', options.isActive ?? true],
   );
 
   return {
@@ -51,6 +69,131 @@ export async function seedActor(
     roleCode,
     username,
   };
+}
+
+export interface SeedOpeningStockInput {
+  warehouseId: string;
+  itemId: string;
+  quantity: string;
+  unitCost: string;
+  batchNumber: string;
+  createdBy: string;
+  productionDate?: string | null;
+  expiryDate?: string | null;
+}
+
+export interface SeededOpeningStock extends StockMovementRecord {
+  openingBalanceId: string;
+  openingBalanceStockLineId: string;
+}
+
+export async function seedOpeningStock(
+  db: IntegrationDatabase,
+  input: SeedOpeningStockInput,
+): Promise<SeededOpeningStock> {
+  return db.withClient(async (client: PoolClient) => {
+    await client.query('BEGIN');
+    try {
+      const openingBalance = await client.query<{ id: string } & QueryResultRow>(
+        `INSERT INTO opening_balances (effective_date, status, created_by)
+         VALUES (CURRENT_DATE, 'POSTED', $1)
+         RETURNING id`,
+        [input.createdBy],
+      );
+      const openingBalanceId = requireRow(openingBalance.rows, 'opening balance document').id;
+
+      const batch = await client.query<{ id: string } & QueryResultRow>(
+        `INSERT INTO inventory_batches
+           (warehouse_id, item_id, batch_number, unit_cost, initial_qty,
+            remaining_qty, production_date, expiry_date)
+         VALUES ($1, $2, $3, $4, $5, 0, $6, $7)
+         RETURNING id`,
+        [
+          input.warehouseId,
+          input.itemId,
+          input.batchNumber,
+          input.unitCost,
+          input.quantity,
+          input.productionDate ?? null,
+          input.expiryDate ?? null,
+        ],
+      );
+      const batchId = requireRow(batch.rows, 'opening stock batch').id;
+
+      const item = await client.query<{ base_uom_id: string } & QueryResultRow>(
+        'SELECT base_uom_id FROM items WHERE id = $1',
+        [input.itemId],
+      );
+      const uomId = requireRow(item.rows, 'opening stock item').base_uom_id;
+      const lineId = randomUUID();
+
+      const movement = await client.query<
+        (Omit<StockMovementRecord, 'createdAt'> & { createdAt: Date | string }) & QueryResultRow
+      >(
+        `INSERT INTO stock_movements
+           (warehouse_id, item_id, batch_id, movement_type, ref_type, ref_id,
+            qty_change, cost_snapshot, balance_after, created_by, source_line_id)
+         VALUES ($1, $2, $3, 'OPENING_BALANCE', 'OPENING_BALANCE', $4, $5, $6, 0, $7, $8)
+         RETURNING id::text AS id,
+                   warehouse_id::text AS "warehouseId",
+                   item_id::text AS "itemId",
+                   batch_id::text AS "batchId",
+                   movement_type::text AS "movementType",
+                   ref_type::text AS "refType",
+                   ref_id::text AS "refId",
+                   qty_change::text AS "qtyChange",
+                   cost_snapshot::text AS "costSnapshot",
+                   balance_after::text AS "balanceAfter",
+                   created_by::text AS "createdBy",
+                   source_line_id::text AS "sourceLineId",
+                   reverses_movement_id::text AS "reversesMovementId",
+                   created_at AS "createdAt"`,
+        [
+          input.warehouseId,
+          input.itemId,
+          batchId,
+          openingBalanceId,
+          input.quantity,
+          input.unitCost,
+          input.createdBy,
+          lineId,
+        ],
+      );
+      const movementRow = requireRow(movement.rows, 'opening stock movement');
+
+      await client.query(
+        `INSERT INTO opening_balance_stock_lines
+           (id, opening_balance_id, line_no, warehouse_id, item_id, batch_id, uom_id,
+            entered_qty, base_qty, unit_cost, movement_id)
+         VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $7, $8, $9)`,
+        [
+          lineId,
+          openingBalanceId,
+          input.warehouseId,
+          input.itemId,
+          batchId,
+          uomId,
+          input.quantity,
+          input.unitCost,
+          movementRow.id,
+        ],
+      );
+
+      await client.query('COMMIT');
+      return {
+        ...movementRow,
+        createdAt:
+          movementRow.createdAt instanceof Date
+            ? movementRow.createdAt
+            : new Date(movementRow.createdAt),
+        openingBalanceId,
+        openingBalanceStockLineId: lineId,
+      };
+    } catch (error: unknown) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
 }
 
 export async function seedUom(

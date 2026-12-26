@@ -2,7 +2,7 @@ export type AuthSource = 'jwt' | 'service' | 'dev_header';
 
 export interface ActorContext {
   actorId: string;
-  roles: readonly string[];
+  tokenVersion: number;
   authSource: AuthSource;
   requestId: string;
 }

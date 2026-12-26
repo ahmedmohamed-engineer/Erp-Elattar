@@ -6,11 +6,13 @@ import {
 } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
+import type { AuthorizationRecord } from '../../modules/auth/repositories/active-user.repository';
 import type { ActiveUserService } from '../../modules/auth/services/active-user.service';
 import type { ActorContext } from './actor-context';
 import type { ActorContextService } from './actor-context.service';
 import { ActorGuard } from './actor.guard';
-import { IS_PUBLIC_KEY, REQUIRE_ACTOR_KEY, ROLES_KEY } from './auth.decorators';
+import { IS_PUBLIC_KEY, PERMISSIONS_KEY, REQUIRE_ACTOR_KEY } from './auth.decorators';
+import { PERMISSIONS } from './permissions';
 import type { RequestContextService } from '../observability/request-context.service';
 
 class TestController {}
@@ -19,9 +21,16 @@ function handler(): void {}
 
 const actor: ActorContext = {
   actorId: 'user-1',
-  roles: ['cashier'],
+  tokenVersion: 2,
   authSource: 'jwt',
   requestId: 'req-1',
+};
+
+const authorization: AuthorizationRecord = {
+  isActive: true,
+  tokenVersion: 2,
+  roleCode: 'cashier',
+  permissions: [PERMISSIONS.SALES_WRITE],
 };
 
 function createContext(request: Partial<Request> = {}): ExecutionContext {
@@ -41,24 +50,24 @@ function createContext(request: Partial<Request> = {}): ExecutionContext {
 function createGuard(
   metadata: Record<string, unknown>,
   currentActor?: ActorContext,
-  active = true,
+  currentAuthorization: AuthorizationRecord | null = authorization,
   requestContextService?: RequestContextService,
-): { guard: ActorGuard; isActive: jest.Mock } {
+): { guard: ActorGuard; getAuthorization: jest.Mock } {
   const reflector = {
     getAllAndOverride: jest.fn((key: string) => metadata[key]),
   } as unknown as Reflector;
   const actorContextService = {
     get: jest.fn(() => currentActor),
   } as unknown as ActorContextService;
-  const isActive = jest.fn().mockResolvedValue(active);
-  const activeUserService = { isActive } as unknown as ActiveUserService;
+  const getAuthorization = jest.fn().mockResolvedValue(currentAuthorization);
+  const activeUserService = { getAuthorization } as unknown as ActiveUserService;
   const guard = new ActorGuard(
     reflector,
     actorContextService,
     activeUserService,
     requestContextService,
   );
-  return { guard, isActive };
+  return { guard, getAuthorization };
 }
 
 describe('ActorGuard', () => {
@@ -75,15 +84,16 @@ describe('ActorGuard', () => {
     jest.restoreAllMocks();
   });
 
-  it('allows public routes without an actor', async () => {
-    const { guard, isActive } = createGuard({ [IS_PUBLIC_KEY]: true });
+  it('allows public routes without loading authorization', async () => {
+    const { guard, getAuthorization } = createGuard({ [IS_PUBLIC_KEY]: true });
     await expect(guard.canActivate(createContext())).resolves.toBe(true);
-    expect(isActive).not.toHaveBeenCalled();
+    expect(getAuthorization).not.toHaveBeenCalled();
   });
 
   it('rejects unauthenticated requests with 401', async () => {
-    const { guard } = createGuard({});
+    const { guard, getAuthorization } = createGuard({});
     await expect(guard.canActivate(createContext())).rejects.toThrow(UnauthorizedException);
+    expect(getAuthorization).not.toHaveBeenCalled();
   });
 
   it('rejects a @RequireActor route without an actor even when the class is public', async () => {
@@ -91,22 +101,41 @@ describe('ActorGuard', () => {
     await expect(guard.canActivate(createContext())).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects an inactive or disabled actor with 403', async () => {
-    const { guard } = createGuard({}, actor, false);
+  it('rejects a missing, inactive, or disabled actor with 403', async () => {
+    await expect(createGuard({}, actor, null).guard.canActivate(createContext())).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(
+      createGuard({}, actor, { ...authorization, isActive: false }).guard.canActivate(
+        createContext(),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects a stale token with 401', async () => {
+    const { guard } = createGuard({}, actor, { ...authorization, tokenVersion: 1 });
+    await expect(guard.canActivate(createContext())).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rejects a missing permission with 403', async () => {
+    const { guard } = createGuard(
+      { [PERMISSIONS_KEY]: [PERMISSIONS.CATALOG_WRITE] },
+      actor,
+      authorization,
+    );
     await expect(guard.canActivate(createContext())).rejects.toThrow(ForbiddenException);
   });
 
-  it('rejects a missing role with 403', async () => {
-    const { guard } = createGuard({ [ROLES_KEY]: ['admin', 'manager'] }, actor);
-    await expect(guard.canActivate(createContext())).rejects.toThrow(ForbiddenException);
-  });
-
-  it('allows an actor holding one of the required roles', async () => {
-    const { guard } = createGuard({ [ROLES_KEY]: ['admin', 'cashier'] }, actor);
+  it('allows an actor holding all required permissions', async () => {
+    const { guard } = createGuard(
+      { [PERMISSIONS_KEY]: [PERMISSIONS.SALES_WRITE] },
+      actor,
+      authorization,
+    );
     await expect(guard.canActivate(createContext())).resolves.toBe(true);
   });
 
-  it('allows an active authenticated actor when no roles are required', async () => {
+  it('allows an active authenticated actor when no permissions are required', async () => {
     const { guard } = createGuard({}, actor);
     await expect(guard.canActivate(createContext())).resolves.toBe(true);
   });
@@ -120,7 +149,7 @@ describe('ActorGuard', () => {
         startedAt: performance.now(),
       }),
     } as unknown as RequestContextService;
-    const { guard } = createGuard({}, undefined, true, requestContextService);
+    const { guard } = createGuard({}, undefined, authorization, requestContextService);
 
     await expect(
       guard.canActivate(
@@ -158,10 +187,20 @@ describe('ActorGuard', () => {
     });
   });
 
-  it('logs inactive-actor and insufficient-role 403 rejections with safe metadata', async () => {
-    const inactiveGuard = createGuard({}, actor, false).guard;
+  it('logs stale-token, inactive-actor, and insufficient-permission rejections safely', async () => {
     await expect(
-      inactiveGuard.canActivate(
+      createGuard({}, actor, { ...authorization, tokenVersion: 1 }).guard.canActivate(
+        createContext(),
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+    expect(JSON.parse(capturedWarnings[0] ?? '')).toMatchObject({
+      statusCode: 401,
+      reason: 'STALE_TOKEN',
+      actorId: 'user-1',
+    });
+
+    await expect(
+      createGuard({}, actor, { ...authorization, isActive: false }).guard.canActivate(
         createContext({
           headers: {
             authorization: 'Bearer inactive-secret',
@@ -171,8 +210,7 @@ describe('ActorGuard', () => {
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    expect(capturedWarnings).toHaveLength(1);
-    const inactiveLog = capturedWarnings[0] ?? '';
+    const inactiveLog = capturedWarnings[1] ?? '';
     expect(inactiveLog).not.toContain('inactive-secret');
     expect(JSON.parse(inactiveLog)).toMatchObject({
       requestId: 'req-inactive',
@@ -184,33 +222,31 @@ describe('ActorGuard', () => {
       headers: { authorization: '[REDACTED]', 'x-request-id': 'req-inactive' },
     });
 
-    const roleGuard = createGuard({ [ROLES_KEY]: ['admin', 'manager'] }, actor).guard;
     await expect(
-      roleGuard.canActivate(
+      createGuard({ [PERMISSIONS_KEY]: [PERMISSIONS.AUTH_USERS_MANAGE] }, actor).guard.canActivate(
         createContext({
           method: 'GET',
-          path: '/api/v1/health/metrics',
+          path: '/api/v1/auth/users',
           headers: {
-            cookie: 'session=role-secret-cookie',
-            'x-request-id': 'req-role',
+            cookie: 'session=permission-secret-cookie',
+            'x-request-id': 'req-permission',
           },
         }),
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    expect(capturedWarnings).toHaveLength(2);
-    const roleLog = capturedWarnings[1] ?? '';
-    expect(roleLog).not.toContain('role-secret-cookie');
-    expect(JSON.parse(roleLog)).toMatchObject({
-      requestId: 'req-role',
+    const permissionLog = capturedWarnings[2] ?? '';
+    expect(permissionLog).not.toContain('permission-secret-cookie');
+    expect(JSON.parse(permissionLog)).toMatchObject({
+      requestId: 'req-permission',
       method: 'GET',
-      path: '/api/v1/health/metrics',
+      path: '/api/v1/auth/users',
       statusCode: 403,
       actorId: 'user-1',
       authSource: 'jwt',
       errorCode: 'ForbiddenException',
-      reason: 'INSUFFICIENT_ROLE',
-      headers: { cookie: '[REDACTED]', 'x-request-id': 'req-role' },
+      reason: 'INSUFFICIENT_PERMISSION',
+      headers: { cookie: '[REDACTED]', 'x-request-id': 'req-permission' },
     });
   });
 });

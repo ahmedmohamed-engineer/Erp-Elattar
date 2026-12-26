@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import { ActiveUserRepository } from '../repositories/active-user.repository';
+import {
+  ActiveUserRepository,
+  type AuthorizationRecord,
+} from '../repositories/active-user.repository';
 
 @Injectable()
 export class ActiveUserService {
   constructor(private readonly activeUserRepository: ActiveUserRepository) {}
 
-  async isActive(userId: string): Promise<boolean> {
-    return this.activeUserRepository.isActive(userId);
+  async getAuthorization(userId: string): Promise<AuthorizationRecord | null> {
+    return this.activeUserRepository.findAuthorization(userId);
   }
 }

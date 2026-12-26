@@ -21,9 +21,11 @@ import {
 import { RequestContextService } from '../observability/request-context.service';
 import type { ActorContext } from './actor-context';
 import { ActorContextService } from './actor-context.service';
-import { IS_PUBLIC_KEY, REQUIRE_ACTOR_KEY, ROLES_KEY } from './auth.decorators';
+import { IS_PUBLIC_KEY, PERMISSIONS_KEY, REQUIRE_ACTOR_KEY } from './auth.decorators';
+import type { Permission } from './permissions';
 
-type AuthRejectionReason = 'AUTHENTICATION_REQUIRED' | 'ACTOR_INACTIVE' | 'INSUFFICIENT_ROLE';
+type AuthRejectionReason =
+  'AUTHENTICATION_REQUIRED' | 'STALE_TOKEN' | 'ACTOR_INACTIVE' | 'INSUFFICIENT_PERMISSION';
 
 interface AuthRejectionLogEntry {
   event: 'http_request';
@@ -71,7 +73,8 @@ export class ActorGuard implements CanActivate {
       throw new UnauthorizedException('Authentication is required');
     }
 
-    if (!(await this.activeUserService.isActive(actor.actorId))) {
+    const authorization = await this.activeUserService.getAuthorization(actor.actorId);
+    if (authorization === null || !authorization.isActive) {
       this.logRejection(
         context,
         HttpStatus.FORBIDDEN,
@@ -82,16 +85,31 @@ export class ActorGuard implements CanActivate {
       throw new ForbiddenException('Actor account is inactive or disabled');
     }
 
-    const requiredRoles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, targets) ?? [];
-    if (requiredRoles.length > 0 && !requiredRoles.some((role) => actor.roles.includes(role))) {
+    if (authorization.tokenVersion !== actor.tokenVersion) {
+      this.logRejection(
+        context,
+        HttpStatus.UNAUTHORIZED,
+        'UnauthorizedException',
+        'STALE_TOKEN',
+        actor,
+      );
+      throw new UnauthorizedException('Authentication token is no longer valid');
+    }
+
+    const requiredPermissions =
+      this.reflector.getAllAndOverride<Permission[]>(PERMISSIONS_KEY, targets) ?? [];
+    if (
+      requiredPermissions.length > 0 &&
+      !requiredPermissions.every((permission) => authorization.permissions.includes(permission))
+    ) {
       this.logRejection(
         context,
         HttpStatus.FORBIDDEN,
         'ForbiddenException',
-        'INSUFFICIENT_ROLE',
+        'INSUFFICIENT_PERMISSION',
         actor,
       );
-      throw new ForbiddenException('Insufficient role for this operation');
+      throw new ForbiddenException('Insufficient permission for this operation');
     }
 
     return true;

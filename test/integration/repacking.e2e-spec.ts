@@ -8,7 +8,6 @@ import {
 } from '../../src/common/exceptions/domain-exceptions';
 import type { ApiResponse } from '../../src/common/http/api-response';
 import { DatabaseService } from '../../src/database/database.service';
-import { InventoryService } from '../../src/modules/inventory/services/inventory.service';
 import type { RepackOrderWithLines } from '../../src/modules/repacking/repacking.types';
 import { RepackingService } from '../../src/modules/repacking/services/repacking.service';
 import {
@@ -17,6 +16,7 @@ import {
   seedAltItemUom,
   seedCategory,
   seedItem,
+  seedOpeningStock,
   seedUom,
   seedWarehouse,
   type SeededActor,
@@ -73,7 +73,6 @@ function apiData<T>(response: { body: unknown }): T {
 describe('Repacking (integration)', () => {
   let app: INestApplication;
   let db: IntegrationDatabase;
-  let inventoryService: InventoryService;
   let repackingService: RepackingService;
   let actor: SeededActor;
   let item: SeededItem;
@@ -83,7 +82,6 @@ describe('Repacking (integration)', () => {
   beforeAll(async () => {
     db = await createIntegrationDatabase();
     app = await createIntegrationApp();
-    inventoryService = app.get(InventoryService);
     repackingService = app.get(RepackingService);
   });
 
@@ -113,13 +111,12 @@ describe('Repacking (integration)', () => {
     unitCost: string,
     batchNumber: string,
   ): Promise<string> {
-    const inbound = await inventoryService.recordInbound({
+    const inbound = await seedOpeningStock(db, {
       warehouseId,
       itemId: seededItem.itemId,
       quantity,
       unitCost,
       batchNumber,
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     return inbound.batchId;
@@ -145,6 +142,7 @@ describe('Repacking (integration)', () => {
 
   it('creates a draft via HTTP with UoM conversion, roles, idempotency, and no stock movements', async () => {
     const sourceBatchId = await seedStock(item, '10', '5', 'LOT-R1');
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'repack-cashier' });
     const boxUomId = await seedUom(db, { code: 'BOX', dimension: 'COUNT' });
     await seedAltItemUom(db, { itemId: item.itemId, uomId: boxUomId, conversionFactor: '12' });
     const body = {
@@ -169,7 +167,6 @@ describe('Repacking (integration)', () => {
     const created = await request(server())
       .post('/api/v1/repacking/orders')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(created.status).toBe(201);
@@ -206,7 +203,6 @@ describe('Repacking (integration)', () => {
     const replay = await request(server())
       .post('/api/v1/repacking/orders')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(replay.status).toBe(201);
@@ -215,23 +211,20 @@ describe('Repacking (integration)', () => {
     const mismatch = await request(server())
       .post('/api/v1/repacking/orders')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send({ ...body, notes: 'changed' });
     expect(mismatch.status).toBe(409);
 
     const forbidden = await request(server())
       .post('/api/v1/repacking/orders')
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier')
+      .set('x-actor-id', cashier.userId)
       .set('idempotency-key', 'create-repack-forbidden')
       .send(body);
     expect(forbidden.status).toBe(403);
 
     const fetched = await request(server())
       .get(`/api/v1/repacking/orders/${order.order.id}`)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse');
+      .set('x-actor-id', actor.userId);
     expect(fetched.status).toBe(200);
     expect(apiData<RepackOrderWithLines>(fetched).order.id).toBe(order.order.id);
 
@@ -260,7 +253,6 @@ describe('Repacking (integration)', () => {
     const postedResponse = await request(server())
       .post(`/api/v1/repacking/orders/${draft.order.id}/post`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse')
       .set('idempotency-key', key);
     expect(postedResponse.status).toBe(201);
     const posted = apiData<RepackOrderWithLines>(postedResponse);
@@ -291,7 +283,6 @@ describe('Repacking (integration)', () => {
     const replay = await request(server())
       .post(`/api/v1/repacking/orders/${draft.order.id}/post`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse')
       .set('idempotency-key', key);
     expect(replay.status).toBe(201);
     expect(replay.body).toEqual(postedResponse.body);
@@ -430,13 +421,12 @@ describe('Repacking (integration)', () => {
 
   it('capitalizes wastage cost and reuses an explicit matching output batch', async () => {
     const sourceBatchId = await seedStock(item, '4', '3.75', 'LOT-C');
-    const existingOutput = await inventoryService.recordInbound({
+    const existingOutput = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '2',
       unitCost: '5',
       batchNumber: 'EXISTING-OUT',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const draft = await createDraft(
@@ -527,13 +517,12 @@ describe('Repacking (integration)', () => {
 
   it('rejects a mismatched explicit output batch cost before moving stock', async () => {
     const sourceBatchId = await seedStock(item, '4', '5', 'LOT-D');
-    const wrongOutput = await inventoryService.recordInbound({
+    const wrongOutput = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '1',
       unitCost: '7',
       batchNumber: 'WRONG-COST',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const draft = await createDraft([
@@ -575,7 +564,6 @@ describe('Repacking (integration)', () => {
     const reversedResponse = await request(server())
       .post(`/api/v1/repacking/orders/${draft.order.id}/reverse`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send({ createdBy: actor.userId, notes: 'reverse it' });
     expect(reversedResponse.status).toBe(201);
@@ -604,7 +592,6 @@ describe('Repacking (integration)', () => {
     const replay = await request(server())
       .post(`/api/v1/repacking/orders/${draft.order.id}/reverse`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send({ createdBy: actor.userId, notes: 'reverse it' });
     expect(replay.status).toBe(201);
@@ -673,14 +660,12 @@ describe('Repacking (integration)', () => {
     const secondReverse = await request(server())
       .post(`/api/v1/repacking/orders/${draft.order.id}/reverse`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', 'reverse-again')
       .send({ createdBy: actor.userId });
     expect(secondReverse.status).toBe(422);
     const reverseReversal = await request(server())
       .post(`/api/v1/repacking/orders/${reversal.order.id}/reverse`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', 'reverse-reversal')
       .send({ createdBy: actor.userId });
     expect(reverseReversal.status).toBe(422);

@@ -1,11 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { ConfigService } from '@nestjs/config';
-import {
-  DEFAULT_JWT_AUDIENCE,
-  DEFAULT_JWT_ISSUER,
-  JwtVerifier,
-  verifyHs256Token,
-} from './jwt-verifier';
+import { JwtVerifier, verifyHs256Token } from './jwt-verifier';
 
 const secret = 'test-secret';
 const issuer = 'test-issuer';
@@ -28,7 +23,7 @@ function signToken(
 function validClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     sub: 'user-1',
-    roles: ['admin', 'cashier'],
+    ver: 3,
     exp: 2_000_000_000,
     iss: issuer,
     aud: audience,
@@ -45,19 +40,16 @@ function verify(token: string): ReturnType<typeof verifyHs256Token> {
 }
 
 describe('JwtVerifier', () => {
-  it('verifies a valid HS256 token and extracts the actor and roles', () => {
+  it('verifies a valid HS256 token and extracts the actor and token version', () => {
     expect(verify(signToken(validClaims()))).toEqual({
       actorId: 'user-1',
-      roles: ['admin', 'cashier'],
+      tokenVersion: 3,
     });
   });
 
   it('accepts an audience array containing the expected audience', () => {
     const token = signToken(validClaims({ aud: ['other-service', audience] }));
-    expect(verify(token)).toEqual({
-      actorId: 'user-1',
-      roles: ['admin', 'cashier'],
-    });
+    expect(verify(token)).toEqual({ actorId: 'user-1', tokenVersion: 3 });
   });
 
   it('rejects an expired token', () => {
@@ -65,11 +57,18 @@ describe('JwtVerifier', () => {
     expect(verify(token)).toBeNull();
   });
 
-  it('rejects a token without a numeric expiration claim', () => {
+  it('rejects a token without numeric expiration or token version claims', () => {
     const missingExp = validClaims();
     delete missingExp.exp;
     expect(verify(signToken(missingExp))).toBeNull();
     expect(verify(signToken(validClaims({ exp: '2000000000' })))).toBeNull();
+
+    const missingVersion = validClaims();
+    delete missingVersion.ver;
+    expect(verify(signToken(missingVersion))).toBeNull();
+    expect(verify(signToken(validClaims({ ver: '1' })))).toBeNull();
+    expect(verify(signToken(validClaims({ ver: 0 })))).toBeNull();
+    expect(verify(signToken(validClaims({ ver: 1.5 })))).toBeNull();
   });
 
   it('rejects a token with the wrong or missing issuer', () => {
@@ -104,24 +103,10 @@ describe('JwtVerifier', () => {
     expect(verify('not-a-token')).toBeNull();
   });
 
-  it('uses the default issuer and audience when explicit verification options are omitted', () => {
-    const token = signToken({
-      sub: 'user-1',
-      exp: Math.floor(Date.now() / 1000) + 600,
-      iss: DEFAULT_JWT_ISSUER,
-      aud: DEFAULT_JWT_AUDIENCE,
-    });
-    expect(verifyHs256Token(token, secret)).toEqual({ actorId: 'user-1', roles: [] });
-  });
-
   it('fails closed when JWT settings are absent', () => {
     const configService = { get: jest.fn(() => null) } as unknown as ConfigService;
     const verifier = new JwtVerifier(configService);
-    expect(
-      verifier.verify(
-        signToken(validClaims({ iss: DEFAULT_JWT_ISSUER, aud: DEFAULT_JWT_AUDIENCE })),
-      ),
-    ).toBeNull();
+    expect(verifier.verify(signToken(validClaims()))).toBeNull();
   });
 
   it('verifies through the configured secret, issuer, and audience', () => {
@@ -135,9 +120,9 @@ describe('JwtVerifier', () => {
     } as unknown as ConfigService;
     const verifier = new JwtVerifier(configService);
 
-    expect(verifier.verify(signToken(validClaims({ roles: 'admin cashier' })))).toEqual({
+    expect(verifier.verify(signToken(validClaims()))).toEqual({
       actorId: 'user-1',
-      roles: ['admin', 'cashier'],
+      tokenVersion: 3,
     });
   });
 });

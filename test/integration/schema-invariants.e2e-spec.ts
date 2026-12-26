@@ -8,6 +8,7 @@ import {
   seedActor,
   seedCategory,
   seedItem,
+  seedOpeningStock,
   seedParty,
   seedPostedSalesInvoiceRef,
   seedUom,
@@ -72,6 +73,8 @@ describe('Schema invariants (integration)', () => {
       '0007_reversals_adjustments',
       '0008_sales_posting_integrity',
       '0009_opening_balances',
+      '0010_auth_rbac_hardening',
+      '0011_opening_balance_ref_integrity',
     ]);
   });
 
@@ -146,13 +149,12 @@ describe('Schema invariants (integration)', () => {
   });
 
   it('rejects UPDATE and DELETE on stock_movements and treasury_transactions', async () => {
-    const movement = await inventoryService.recordInbound({
+    const movement = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '10',
       unitCost: '5.25',
       batchNumber: 'OPEN-1',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 
@@ -209,13 +211,12 @@ describe('Schema invariants (integration)', () => {
       db.query('DELETE FROM payments WHERE id = $1', [payment.id]),
     ).rejects.toMatchObject({ code: '55000' });
 
-    const movement = await inventoryService.recordInbound({
+    const movement = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'BATCH-1',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 
@@ -264,13 +265,12 @@ describe('Schema invariants (integration)', () => {
   });
 
   it('guards inventory batch business fields and balances directly', async () => {
-    const movement = await inventoryService.recordInbound({
+    const movement = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'BATCH-1',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 
@@ -294,69 +294,45 @@ describe('Schema invariants (integration)', () => {
   });
 
   it('enforces reversal rules and the single-reversal unique index in the database', async () => {
-    const movement = await inventoryService.recordInbound({
+    const stock = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '20',
       unitCost: '5',
       batchNumber: 'BATCH-1',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 
-    const secondMovement = await inventoryService.recordInbound({
+    await expect(
+      db.query(
+        `INSERT INTO stock_movements
+           (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
+            cost_snapshot, balance_after, created_by)
+         VALUES ($1, $2, $3, 'OPENING_BALANCE', 'OPENING_BALANCE', 20, 5, 40, $4)`,
+        [warehouseId, item.itemId, stock.batchId, actor.userId],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    const adjustment = await inventoryService.adjustStock({
       warehouseId,
       itemId: item.itemId,
+      batchId: stock.batchId,
       quantity: '5',
-      unitCost: '6',
-      batchNumber: 'BATCH-2',
-      movementType: 'OPENING_BALANCE',
+      movementType: 'ADJUSTMENT_IN',
+      reason: 'DB reversal uniqueness check',
+      createdBy: actor.userId,
+    });
+    await inventoryService.reverseMovement(adjustment.id, {
       createdBy: actor.userId,
     });
 
     await expect(
       db.query(
         `INSERT INTO stock_movements
-           (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
+           (warehouse_id, item_id, batch_id, movement_type, ref_type, ref_id, qty_change,
             cost_snapshot, balance_after, created_by, reverses_movement_id)
-         VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -5, 5, 15, $4, $5::bigint)`,
-        [warehouseId, item.itemId, secondMovement.batchId, actor.userId, movement.id],
-      ),
-    ).rejects.toMatchObject({ code: '23514' });
-
-    await expect(
-      db.query(
-        `INSERT INTO stock_movements
-           (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
-            cost_snapshot, balance_after, created_by, reverses_movement_id)
-         VALUES ($1, $2, $3, 'REVERSAL_IN', 'OPENING_BALANCE', 5, 5, 25, $4, $5::bigint)`,
-        [warehouseId, item.itemId, movement.batchId, actor.userId, movement.id],
-      ),
-    ).rejects.toMatchObject({ code: '23514' });
-
-    await db.query(
-      `INSERT INTO stock_movements
-         (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
-          cost_snapshot, balance_after, created_by, reverses_movement_id)
-       VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -20, 5, 0, $4, $5::bigint)`,
-      [warehouseId, item.itemId, movement.batchId, actor.userId, movement.id],
-    );
-
-    await db.query(
-      `INSERT INTO stock_movements
-         (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
-          cost_snapshot, balance_after, created_by)
-       VALUES ($1, $2, $3, 'OPENING_BALANCE', 'OPENING_BALANCE', 20, 5, 20, $4)`,
-      [warehouseId, item.itemId, movement.batchId, actor.userId],
-    );
-
-    await expect(
-      db.query(
-        `INSERT INTO stock_movements
-           (warehouse_id, item_id, batch_id, movement_type, ref_type, qty_change,
-            cost_snapshot, balance_after, created_by, reverses_movement_id)
-         VALUES ($1, $2, $3, 'REVERSAL_OUT', 'OPENING_BALANCE', -20, 5, 0, $4, $5::bigint)`,
-        [warehouseId, item.itemId, movement.batchId, actor.userId, movement.id],
+         VALUES ($1, $2, $3, 'REVERSAL_OUT', 'STOCK_ADJUSTMENT', $4, -5, 5, 20, $5, $6::bigint)`,
+        [warehouseId, item.itemId, stock.batchId, adjustment.refId, actor.userId, adjustment.id],
       ),
     ).rejects.toMatchObject({ code: '23505' });
   });
@@ -394,13 +370,12 @@ describe('Schema invariants (integration)', () => {
   });
 
   it('rejects deferred ledger references that are unreserved or unposted', async () => {
-    const movement = await inventoryService.recordInbound({
+    const movement = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'BATCH-1',
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 

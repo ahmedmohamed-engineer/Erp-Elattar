@@ -281,17 +281,17 @@ describe('InventoryService', () => {
       expect(repository.insertBatch).not.toHaveBeenCalled();
     });
 
-    it('rejects an opening balance that references a document', async () => {
+    it('rejects the removed OPENING_BALANCE movement type', async () => {
       await expect(
-        service.recordInbound({ ...dto, movementType: 'OPENING_BALANCE', refId: invoiceId }),
+        service.recordInbound({ ...dto, movementType: 'OPENING_BALANCE' } as never),
       ).rejects.toBeInstanceOf(DomainValidationException);
       expect(repository.insertBatch).not.toHaveBeenCalled();
     });
 
     it('rejects a document-bound movement without a reference', async () => {
-      await expect(service.recordInbound({ ...dto, refId: undefined })).rejects.toBeInstanceOf(
-        DomainValidationException,
-      );
+      await expect(
+        service.recordInbound({ ...dto, refId: undefined } as never),
+      ).rejects.toBeInstanceOf(DomainValidationException);
       expect(repository.insertBatch).not.toHaveBeenCalled();
     });
 
@@ -582,23 +582,21 @@ describe('InventoryService', () => {
   });
 
   describe('reverseMovement', () => {
-    const openingMovement = stockMovement({
-      movementType: 'OPENING_BALANCE',
-      refType: 'OPENING_BALANCE',
-      refId: null,
+    const adjustmentMovement = stockMovement({
+      movementType: 'ADJUSTMENT_IN',
+      refType: 'STOCK_ADJUSTMENT',
       qtyChange: '100.000000',
       balanceAfter: '100.000000',
     });
 
     it('appends an opposite-sign REVERSAL_OUT movement on the same batch', async () => {
-      repository.findMovementById.mockResolvedValue(openingMovement);
+      repository.findMovementById.mockResolvedValue(adjustmentMovement);
       repository.findReversalMovementId.mockResolvedValue(null);
       repository.insertStockMovement.mockResolvedValue(
         stockMovement({
           id: '20',
           movementType: 'REVERSAL_OUT',
-          refType: 'OPENING_BALANCE',
-          refId: null,
+          refType: 'STOCK_ADJUSTMENT',
           qtyChange: '-100.000000',
           reversesMovementId: '1',
         }),
@@ -612,15 +610,15 @@ describe('InventoryService', () => {
           movementType: 'REVERSAL_OUT',
           qtyChange: '-100.000000',
           reversesMovementId: '1',
-          refType: 'OPENING_BALANCE',
-          refId: null,
+          refType: 'STOCK_ADJUSTMENT',
+          refId: invoiceId,
         }),
         transactionRunner.client,
       );
     });
 
     it('rejects reversing a movement twice', async () => {
-      repository.findMovementById.mockResolvedValue(openingMovement);
+      repository.findMovementById.mockResolvedValue(adjustmentMovement);
       repository.findReversalMovementId.mockResolvedValue('21');
 
       await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
@@ -629,18 +627,21 @@ describe('InventoryService', () => {
       expect(repository.insertStockMovement).not.toHaveBeenCalled();
     });
 
-    it.each(['SALES_OUT', 'PURCHASE_IN', 'SALES_RETURN_IN', 'TRANSFER_OUT'] as const)(
-      'rejects directly reversing document-linked %s movements',
-      async (movementType) => {
-        repository.findMovementById.mockResolvedValue(stockMovement({ movementType }));
+    it.each([
+      'OPENING_BALANCE',
+      'SALES_OUT',
+      'PURCHASE_IN',
+      'SALES_RETURN_IN',
+      'TRANSFER_OUT',
+    ] as const)('rejects directly reversing document-linked %s movements', async (movementType) => {
+      repository.findMovementById.mockResolvedValue(stockMovement({ movementType }));
 
-        await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
-          DomainValidationException,
-        );
-        expect(repository.findReversalMovementId).not.toHaveBeenCalled();
-        expect(repository.insertStockMovement).not.toHaveBeenCalled();
-      },
-    );
+      await expect(service.reverseMovement('1', { createdBy: userId })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.findReversalMovementId).not.toHaveBeenCalled();
+      expect(repository.insertStockMovement).not.toHaveBeenCalled();
+    });
 
     it('rejects reversing a reversal movement', async () => {
       repository.findMovementById.mockResolvedValue(

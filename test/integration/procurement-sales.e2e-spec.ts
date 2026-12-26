@@ -5,7 +5,6 @@ import {
   InsufficientStockException,
 } from '../../src/common/exceptions/domain-exceptions';
 import { DatabaseService } from '../../src/database/database.service';
-import { InventoryService } from '../../src/modules/inventory/services/inventory.service';
 import { ProcurementService } from '../../src/modules/procurement/services/procurement.service';
 import { SalesService } from '../../src/modules/sales/services/sales.service';
 import { TreasuryService } from '../../src/modules/treasury/services/treasury.service';
@@ -15,6 +14,7 @@ import {
   seedAltItemUom,
   seedCategory,
   seedItem,
+  seedOpeningStock,
   seedParty,
   seedUom,
   seedWarehouse,
@@ -68,7 +68,6 @@ describe('Procurement and Sales (integration)', () => {
   let db: IntegrationDatabase;
   let procurementService: ProcurementService;
   let salesService: SalesService;
-  let inventoryService: InventoryService;
   let treasuryService: TreasuryService;
   let actor: SeededActor;
   let warehouseId: string;
@@ -85,7 +84,6 @@ describe('Procurement and Sales (integration)', () => {
     app = await createIntegrationApp();
     procurementService = app.get(ProcurementService);
     salesService = app.get(SalesService);
-    inventoryService = app.get(InventoryService);
     treasuryService = app.get(TreasuryService);
   });
 
@@ -454,24 +452,22 @@ describe('Procurement and Sales (integration)', () => {
   });
 
   it('posts a sales invoice with FEFO COGS, UoM conversion, and customer receivable', async () => {
-    const early = await inventoryService.recordInbound({
+    const early = await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '5',
       unitCost: '4',
       batchNumber: 'EARLY',
       expiryDate: isoDateOffset(10),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
-    const late = await inventoryService.recordInbound({
+    const late = await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '10',
       unitCost: '6',
       batchNumber: 'LATE',
       expiryDate: isoDateOffset(30),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
 
@@ -563,14 +559,13 @@ describe('Procurement and Sales (integration)', () => {
   });
 
   it('rolls back a sales posting when stock is insufficient', async () => {
-    const batch = await inventoryService.recordInbound({
+    const batch = await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '5',
       unitCost: '4',
       batchNumber: 'BATCH-1',
       expiryDate: isoDateOffset(30),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const created = await salesService.createSalesInvoice({
@@ -623,14 +618,13 @@ describe('Procurement and Sales (integration)', () => {
   });
 
   it('restocks sales returns at sale value into the original batch and rejects cumulative over-returns', async () => {
-    const original = await inventoryService.recordInbound({
+    const original = await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'ORIGINAL',
       expiryDate: isoDateOffset(30),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const createdInvoice = await salesService.createSalesInvoice({
@@ -733,14 +727,13 @@ describe('Procurement and Sales (integration)', () => {
   });
 
   it('validates cumulative return quantities across all lines when posting a draft return', async () => {
-    await inventoryService.recordInbound({
+    await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'ORIGINAL',
       expiryDate: isoDateOffset(30),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const createdInvoice = await salesService.createSalesInvoice({
@@ -793,14 +786,13 @@ describe('Procurement and Sales (integration)', () => {
   });
 
   it('creates a fallback batch when the original allocation batch is disposed', async () => {
-    const original = await inventoryService.recordInbound({
+    const original = await seedOpeningStock(db, {
       warehouseId,
       itemId: item1.itemId,
       quantity: '10',
       unitCost: '5',
       batchNumber: 'ORIGINAL',
       expiryDate: isoDateOffset(30),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const createdInvoice = await salesService.createSalesInvoice({

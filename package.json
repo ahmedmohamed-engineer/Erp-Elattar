@@ -27,7 +27,8 @@
     "test:integration": "jest --config ./test/jest-integration.json --runInBand",
     "db:check": "pg_isready -h \"$DATABASE_HOST\" -p \"$DATABASE_PORT\" -U \"$DATABASE_USER\" -d \"$DATABASE_NAME\"",
     "db:migrate": "ts-node src/database/migrate.ts",
-    "db:status": "ts-node src/database/migrate.ts status"
+    "db:status": "ts-node src/database/migrate.ts status",
+    "db:bootstrap-admin": "ts-node src/database/bootstrap-admin.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
