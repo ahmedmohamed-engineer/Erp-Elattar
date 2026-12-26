@@ -23,8 +23,10 @@ import { CreateItemDto } from '../dto/create-item.dto';
 import { CreateUomDto } from '../dto/create-uom.dto';
 import { ListCategoriesQueryDto } from '../dto/list-categories-query.dto';
 import { ListItemsQueryDto } from '../dto/list-items-query.dto';
+import { ListUomsQueryDto } from '../dto/list-uoms-query.dto';
 import { UpdateCategoryDto } from '../dto/update-category.dto';
 import { UpdateItemDto } from '../dto/update-item.dto';
+import { UpdateUomDto } from '../dto/update-uom.dto';
 import { CatalogService } from '../services/catalog.service';
 
 @Controller('catalog')
@@ -76,9 +78,43 @@ export class CatalogController {
   }
 
   @Post('uoms')
+  @UseGuards(IdempotencyGuard)
   @RequirePermission(PERMISSIONS.CATALOG_WRITE)
+  @Idempotent()
   async createUom(@Body() dto: CreateUomDto): Promise<ApiResponse<UomRecord>> {
     const uom: UomRecord = await this.catalogService.createUom(dto);
+    return ApiResponseFactory.success<UomRecord>(uom);
+  }
+
+  @Get('uoms')
+  async listUoms(@Query() query: ListUomsQueryDto): Promise<ApiResponse<UomRecord[]>> {
+    const result = await this.catalogService.listUoms(query);
+    const totalPages = result.total === 0 ? 0 : Math.ceil(result.total / result.pageSize);
+    return ApiResponseFactory.success<UomRecord[]>(result.items, {
+      pagination: {
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+        totalPages,
+      },
+    });
+  }
+
+  @Get('uoms/:uomId')
+  async getUom(
+    @Param('uomId', new ParseUUIDPipe()) uomId: string,
+  ): Promise<ApiResponse<UomRecord>> {
+    const uom: UomRecord = await this.catalogService.getUom(uomId);
+    return ApiResponseFactory.success<UomRecord>(uom);
+  }
+
+  @Patch('uoms/:uomId')
+  @RequirePermission(PERMISSIONS.CATALOG_WRITE)
+  async updateUom(
+    @Param('uomId', new ParseUUIDPipe()) uomId: string,
+    @Body() dto: UpdateUomDto,
+  ): Promise<ApiResponse<UomRecord>> {
+    const uom: UomRecord = await this.catalogService.updateUom(uomId, dto);
     return ApiResponseFactory.success<UomRecord>(uom);
   }
 

@@ -239,7 +239,7 @@ describe('Categories master data (integration)', () => {
 
     const uomResponse = await request(server())
       .post('/api/v1/catalog/uoms')
-      .set(adminHeaders())
+      .set(adminHeaders('create-category-uom'))
       .send({ code: 'PCS-CAT', nameAr: 'قطعة', nameEn: 'Piece', dimension: 'COUNT' })
       .expect(201);
     const uom = apiData<UomRecord>(uomResponse);

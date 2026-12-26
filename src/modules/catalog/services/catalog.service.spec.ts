@@ -104,6 +104,11 @@ function createRepositoryMock(): Mocked<CatalogRepository> {
     wouldCreateCategoryCycle: jest.fn(),
     updateCategory: jest.fn(),
     findUomById: jest.fn(),
+    lockUomForUpdate: jest.fn(),
+    listUoms: jest.fn(),
+    findUomConflict: jest.fn(),
+    isUomReferenced: jest.fn(),
+    updateUom: jest.fn(),
     findItemById: jest.fn(),
     listItems: jest.fn(),
     lockItemForUpdate: jest.fn(),
@@ -267,6 +272,26 @@ describe('CatalogService', () => {
       ).rejects.toBeInstanceOf(DomainValidationException);
       expect(repository.insertItemUom).not.toHaveBeenCalled();
     });
+
+    it('rejects an inactive alternative UoM', async () => {
+      repository.findUomById.mockImplementation((id: string) =>
+        Promise.resolve(id === volumeUom.id ? { ...volumeUom, isActive: false } : massUom),
+      );
+
+      await expect(
+        service.addItemUom(item.id, { ...dto, uomId: volumeUom.id }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
+
+    it('rejects adding an alternative UoM when the base UoM is inactive', async () => {
+      repository.findUomById.mockResolvedValue({ ...massUom, isActive: false });
+
+      await expect(service.addItemUom(item.id, dto)).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.insertItemUom).not.toHaveBeenCalled();
+    });
   });
 
   describe('getConversionFactor', () => {
@@ -408,6 +433,181 @@ describe('CatalogService', () => {
           categoryId: '0b9c1e5a-9999-4999-8999-999999999999',
         }),
       ).rejects.toBeInstanceOf(EntityNotFoundException);
+    });
+  });
+
+  describe('createUom', () => {
+    const dto = {
+      code: ' kg ',
+      nameAr: '  كيلوغرام  ',
+      nameEn: ' Kilogram ',
+      dimension: 'MASS' as const,
+    };
+
+    beforeEach(() => {
+      repository.findUomConflict.mockResolvedValue(null);
+      repository.insertUom.mockResolvedValue(massUom);
+    });
+
+    it('normalizes input and inserts a unit of measure', async () => {
+      const result = await service.createUom(dto);
+
+      expect(repository.findUomConflict).toHaveBeenCalledWith(
+        { code: 'KG', nameAr: 'كيلوغرام', nameEn: 'Kilogram' },
+        transactionRunner.client,
+      );
+      expect(repository.insertUom).toHaveBeenCalledWith(
+        {
+          code: 'KG',
+          nameAr: 'كيلوغرام',
+          nameEn: 'Kilogram',
+          dimension: 'MASS',
+        },
+        transactionRunner.client,
+      );
+      expect(result).toBe(massUom);
+    });
+
+    it('rejects blank names, blank codes, and duplicate conflicts', async () => {
+      await expect(service.createUom({ ...dto, nameAr: '   ' })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      await expect(service.createUom({ ...dto, code: '   ' })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.insertUom).not.toHaveBeenCalled();
+
+      repository.findUomConflict.mockResolvedValue({ field: 'code', value: 'KG' });
+      await expect(service.createUom(dto)).rejects.toBeInstanceOf(DuplicateResourceException);
+      expect(repository.insertUom).not.toHaveBeenCalled();
+    });
+
+    it('propagates repository failures', async () => {
+      repository.insertUom.mockRejectedValue(
+        new DuplicateResourceException('Unit of measure', 'units_of_measure_code_key', 'KG'),
+      );
+
+      await expect(service.createUom(dto)).rejects.toBeInstanceOf(DuplicateResourceException);
+    });
+  });
+
+  describe('listUoms', () => {
+    it('applies filters, normalizes query values, and returns pagination details', async () => {
+      repository.listUoms.mockResolvedValue({ items: [massUom], total: 1 });
+
+      const result = await service.listUoms({
+        code: ' kg ',
+        dimension: 'MASS',
+        isActive: true,
+        search: '  gram  ',
+      });
+
+      expect(repository.listUoms).toHaveBeenCalledWith({
+        code: 'KG',
+        dimension: 'MASS',
+        isActive: true,
+        search: 'gram',
+        limit: 20,
+        offset: 0,
+      });
+      expect(result).toEqual({ items: [massUom], total: 1, page: 1, pageSize: 20 });
+    });
+
+    it('normalizes explicit offset and rejects invalid pagination', async () => {
+      repository.listUoms.mockResolvedValue({ items: [], total: 0 });
+
+      await expect(service.listUoms({ limit: 10, offset: 20 })).resolves.toMatchObject({
+        page: 3,
+        pageSize: 10,
+      });
+      await expect(service.listUoms({ limit: 101 })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+    });
+  });
+
+  describe('getUom', () => {
+    it('returns a unit of measure or throws when missing', async () => {
+      repository.findUomById.mockResolvedValueOnce(massUom);
+      await expect(service.getUom(massUom.id)).resolves.toBe(massUom);
+
+      repository.findUomById.mockResolvedValueOnce(null);
+      await expect(service.getUom(massUom.id)).rejects.toBeInstanceOf(EntityNotFoundException);
+    });
+  });
+
+  describe('updateUom', () => {
+    beforeEach(() => {
+      repository.lockUomForUpdate.mockResolvedValue(massUom);
+      repository.findUomConflict.mockResolvedValue(null);
+      repository.isUomReferenced.mockResolvedValue(false);
+      repository.updateUom.mockResolvedValue(massUom);
+    });
+
+    it('normalizes metadata and allows dimension changes for unreferenced units', async () => {
+      await service.updateUom(massUom.id, {
+        code: ' kg-2 ',
+        nameAr: '  كيلوغرام جديد  ',
+        nameEn: null,
+        dimension: 'VOLUME',
+        isActive: false,
+      });
+
+      expect(repository.isUomReferenced).toHaveBeenCalledWith(massUom.id, transactionRunner.client);
+      expect(repository.updateUom).toHaveBeenCalledWith(
+        massUom.id,
+        {
+          code: 'KG-2',
+          nameAr: 'كيلوغرام جديد',
+          nameEn: null,
+          dimension: 'VOLUME',
+          isActive: false,
+        },
+        transactionRunner.client,
+      );
+      expect(repository.findUomConflict).toHaveBeenCalledWith(
+        { code: 'KG-2', nameAr: 'كيلوغرام جديد', nameEn: null, excludeId: massUom.id },
+        transactionRunner.client,
+      );
+    });
+
+    it('rejects dimension changes while the unit is referenced by items', async () => {
+      repository.isUomReferenced.mockResolvedValue(true);
+
+      await expect(service.updateUom(massUom.id, { dimension: 'VOLUME' })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.updateUom).not.toHaveBeenCalled();
+    });
+
+    it('allows soft deactivation of referenced units without changing dimension', async () => {
+      repository.isUomReferenced.mockResolvedValue(true);
+
+      await service.updateUom(massUom.id, { isActive: false });
+
+      expect(repository.isUomReferenced).not.toHaveBeenCalled();
+      expect(repository.updateUom).toHaveBeenCalledWith(
+        massUom.id,
+        { isActive: false },
+        transactionRunner.client,
+      );
+    });
+
+    it('rejects empty updates, duplicates, and unknown units', async () => {
+      await expect(service.updateUom(massUom.id, {})).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+
+      repository.findUomConflict.mockResolvedValue({ field: 'code', value: 'KG' });
+      await expect(service.updateUom(massUom.id, { code: 'kg' })).rejects.toBeInstanceOf(
+        DuplicateResourceException,
+      );
+      expect(repository.updateUom).not.toHaveBeenCalled();
+
+      repository.lockUomForUpdate.mockResolvedValue(null);
+      await expect(service.updateUom(massUom.id, { nameAr: 'كيلوغرام' })).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
     });
   });
 
