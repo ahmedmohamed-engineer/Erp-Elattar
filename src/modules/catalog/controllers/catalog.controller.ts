@@ -21,7 +21,9 @@ import { CreateCategoryDto } from '../dto/create-category.dto';
 import { CreateItemUomDto } from '../dto/create-item-uom.dto';
 import { CreateItemDto } from '../dto/create-item.dto';
 import { CreateUomDto } from '../dto/create-uom.dto';
+import { ListCategoriesQueryDto } from '../dto/list-categories-query.dto';
 import { ListItemsQueryDto } from '../dto/list-items-query.dto';
+import { UpdateCategoryDto } from '../dto/update-category.dto';
 import { UpdateItemDto } from '../dto/update-item.dto';
 import { CatalogService } from '../services/catalog.service';
 
@@ -31,9 +33,45 @@ export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
   @Post('categories')
+  @UseGuards(IdempotencyGuard)
   @RequirePermission(PERMISSIONS.CATALOG_WRITE)
+  @Idempotent()
   async createCategory(@Body() dto: CreateCategoryDto): Promise<ApiResponse<CategoryRecord>> {
     const category: CategoryRecord = await this.catalogService.createCategory(dto);
+    return ApiResponseFactory.success<CategoryRecord>(category);
+  }
+
+  @Get('categories')
+  async listCategories(
+    @Query() query: ListCategoriesQueryDto,
+  ): Promise<ApiResponse<CategoryRecord[]>> {
+    const result = await this.catalogService.listCategories(query);
+    const totalPages = result.total === 0 ? 0 : Math.ceil(result.total / result.pageSize);
+    return ApiResponseFactory.success<CategoryRecord[]>(result.items, {
+      pagination: {
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+        totalPages,
+      },
+    });
+  }
+
+  @Get('categories/:categoryId')
+  async getCategory(
+    @Param('categoryId', new ParseUUIDPipe()) categoryId: string,
+  ): Promise<ApiResponse<CategoryRecord>> {
+    const category: CategoryRecord = await this.catalogService.getCategory(categoryId);
+    return ApiResponseFactory.success<CategoryRecord>(category);
+  }
+
+  @Patch('categories/:categoryId')
+  @RequirePermission(PERMISSIONS.CATALOG_WRITE)
+  async updateCategory(
+    @Param('categoryId', new ParseUUIDPipe()) categoryId: string,
+    @Body() dto: UpdateCategoryDto,
+  ): Promise<ApiResponse<CategoryRecord>> {
+    const category: CategoryRecord = await this.catalogService.updateCategory(categoryId, dto);
     return ApiResponseFactory.success<CategoryRecord>(category);
   }
 
