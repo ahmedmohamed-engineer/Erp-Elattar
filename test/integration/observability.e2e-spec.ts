@@ -77,7 +77,10 @@ describe('Observability (integration)', () => {
       data: {
         status: 'ready',
         service: 'atara-erp',
-        checks: { database: { status: 'up' } },
+        checks: {
+          database: { status: 'up' },
+          migrations: { status: 'up', expected: 11, applied: 11, pending: 0 },
+        },
       },
       error: null,
       meta: { requestId: 'ready-req-1' },
@@ -141,6 +144,41 @@ describe('Observability (integration)', () => {
       lastOk: true,
       lastDurationMs: report.durationMs,
     });
+  });
+
+  it('returns 503 from readiness when migration state does not match the running build', async () => {
+    const version = '0011_opening_balance_ref_integrity';
+    const original = await db.queryAsMigrator<{ checksum: string }>(
+      'SELECT checksum FROM schema_migrations WHERE version = $1',
+      [version],
+    );
+    const checksum = original.rows[0]?.checksum;
+    if (checksum === undefined) throw new Error('Expected applied migration checksum');
+
+    await db.queryAsMigrator('UPDATE schema_migrations SET checksum = $2 WHERE version = $1', [
+      version,
+      'incompatible-build-checksum',
+    ]);
+
+    try {
+      const response = await request(server()).get('/api/v1/health/ready').expect(503);
+      expect(response.body).toMatchObject({
+        success: true,
+        data: {
+          status: 'degraded',
+          checks: {
+            database: { status: 'up' },
+            migrations: { status: 'down', expected: 11, applied: 11, pending: 0 },
+          },
+        },
+        error: null,
+      });
+    } finally {
+      await db.queryAsMigrator('UPDATE schema_migrations SET checksum = $2 WHERE version = $1', [
+        version,
+        checksum,
+      ]);
+    }
   });
 
   it('redacts sensitive headers and tokens from operational error logs', async () => {

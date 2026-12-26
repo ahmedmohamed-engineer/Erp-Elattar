@@ -1,15 +1,8 @@
-import { createHash } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import type { PoolClient } from 'pg';
+import { loadDownMigration, loadMigrationFiles, type MigrationFile } from './migration-manifest';
 
 const MIGRATION_LOCK_ID = 748_221_930;
-
-interface MigrationFile {
-  version: string;
-  checksum: string;
-  sql: string;
-}
+const OPENING_BALANCE_MIGRATION = '0009_opening_balances';
 
 interface AppliedMigration {
   version: string;
@@ -24,9 +17,18 @@ export interface MigrationStatus {
   checksumMatches: boolean;
 }
 
+export interface MigrationRollbackOptions {
+  steps?: number;
+  allowDestructive?: boolean;
+}
+
+export interface MigrationRollbackResult {
+  rolledBack: string[];
+}
+
 export class MigrationRunner {
   constructor(
-    private readonly client: PoolClient,
+    private readonly client: Pick<PoolClient, 'query'>,
     private readonly migrationsDirectory: string,
     private readonly log: (message: string) => void = console.log,
   ) {}
@@ -37,7 +39,7 @@ export class MigrationRunner {
     try {
       await this.ensureMigrationsTable();
 
-      const files = await this.loadMigrations();
+      const files = await loadMigrationFiles(this.migrationsDirectory);
       const applied = await this.getAppliedMigrations();
       const appliedByVersion = new Map(applied.map((row) => [row.version, row]));
       const filesByVersion = new Map(files.map((file) => [file.version, file]));
@@ -70,13 +72,85 @@ export class MigrationRunner {
     }
   }
 
+  async rollback(options: MigrationRollbackOptions = {}): Promise<MigrationRollbackResult> {
+    const steps = options.steps ?? 1;
+    if (!Number.isSafeInteger(steps) || steps < 1) {
+      throw new Error('Rollback steps must be a positive integer');
+    }
+
+    await this.acquireLock();
+
+    try {
+      await this.ensureMigrationsTable();
+
+      const files = await loadMigrationFiles(this.migrationsDirectory);
+      const applied = await this.getAppliedMigrations();
+      if (steps > applied.length) {
+        throw new Error(
+          `Cannot roll back ${steps} migration(s); only ${applied.length} migration(s) are applied`,
+        );
+      }
+
+      const filesByVersion = new Map(files.map((file) => [file.version, file]));
+      const selected = applied.slice(-steps).reverse();
+      const plan: { version: string; downSql: string }[] = [];
+
+      for (const row of selected) {
+        const file = filesByVersion.get(row.version);
+        if (file === undefined) {
+          throw new Error(`Applied migration ${row.version} is missing from disk`);
+        }
+        if (row.checksum !== file.checksum) {
+          throw new Error(
+            `Migration ${row.version} has changed since it was applied (checksum mismatch)`,
+          );
+        }
+
+        const downSql = await loadDownMigration(this.migrationsDirectory, row.version);
+        if (downSql === null) {
+          throw new Error(
+            `Migration ${row.version} has no down migration and cannot be rolled back`,
+          );
+        }
+
+        plan.push({ version: row.version, downSql });
+      }
+
+      if (
+        plan.some((item) => item.version === OPENING_BALANCE_MIGRATION) &&
+        options.allowDestructive !== true
+      ) {
+        const result = await this.client.query<{ has_data: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM opening_balances) AS has_data',
+        );
+        if (result.rows[0]?.has_data === true) {
+          throw new Error(
+            'Rolling back 0009_opening_balances would remove opening balance records; ' +
+              'pass --allow-destructive to proceed',
+          );
+        }
+      }
+
+      const rolledBack: string[] = [];
+      for (const item of plan) {
+        await this.rollbackMigration(item.version, item.downSql);
+        rolledBack.push(item.version);
+        this.log(`Rolled back migration ${item.version}`);
+      }
+
+      return { rolledBack };
+    } finally {
+      await this.releaseLock();
+    }
+  }
+
   async status(): Promise<MigrationStatus[]> {
     await this.acquireLock();
 
     try {
       await this.ensureMigrationsTable();
 
-      const files = await this.loadMigrations();
+      const files = await loadMigrationFiles(this.migrationsDirectory);
       const applied = await this.getAppliedMigrations();
       const appliedByVersion = new Map(applied.map((row) => [row.version, row]));
 
@@ -110,6 +184,24 @@ export class MigrationRunner {
     }
   }
 
+  private async rollbackMigration(version: string, downSql: string): Promise<void> {
+    await this.client.query('BEGIN');
+
+    try {
+      await this.client.query(downSql);
+      const deleted = await this.client.query('DELETE FROM schema_migrations WHERE version = $1', [
+        version,
+      ]);
+      if (deleted.rowCount !== 1) {
+        throw new Error(`Failed to remove applied migration record for ${version}`);
+      }
+      await this.client.query('COMMIT');
+    } catch (error) {
+      await this.client.query('ROLLBACK');
+      throw error;
+    }
+  }
+
   private async ensureMigrationsTable(): Promise<void> {
     await this.client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -118,24 +210,7 @@ export class MigrationRunner {
         applied_at timestamptz NOT NULL DEFAULT now()
       )
     `);
-  }
-
-  private async loadMigrations(): Promise<MigrationFile[]> {
-    const names = (await readdir(this.migrationsDirectory))
-      .filter((name) => name.endsWith('.sql') && !name.endsWith('.down.sql'))
-      .sort((left, right) => left.localeCompare(right));
-
-    return Promise.all(
-      names.map(async (name) => {
-        const sql = await readFile(join(this.migrationsDirectory, name), 'utf8');
-
-        return {
-          version: name.slice(0, -'.sql'.length),
-          checksum: createHash('sha256').update(sql).digest('hex'),
-          sql,
-        };
-      }),
-    );
+    await this.client.query('REVOKE ALL ON TABLE schema_migrations FROM PUBLIC');
   }
 
   private async getAppliedMigrations(): Promise<AppliedMigration[]> {

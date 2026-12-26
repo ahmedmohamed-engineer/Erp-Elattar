@@ -15,9 +15,13 @@ services:
       PORT: "3000"
       DATABASE_HOST: db
       DATABASE_PORT: "5432"
-      DATABASE_USER: atara_user
-      DATABASE_PASSWORD: atara_pass
+      DATABASE_USER: atara_app
+      DATABASE_PASSWORD: atara_app_pass
       DATABASE_NAME: atara_erp
+      MIGRATION_DATABASE_USER: atara_migrator
+      MIGRATION_DATABASE_PASSWORD: atara_migrator_pass
+      DATABASE_ADMIN_USER: atara_user
+      DATABASE_ADMIN_PASSWORD: atara_pass
     depends_on:
       db:
         condition: service_healthy

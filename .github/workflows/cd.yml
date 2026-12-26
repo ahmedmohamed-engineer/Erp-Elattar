@@ -18,6 +18,20 @@ jobs:
     name: Build Production Image & Smoke Test
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: atara_user
+          POSTGRES_PASSWORD: atara_pass
+          POSTGRES_DB: atara_erp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atara_user -d atara_erp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -36,19 +50,54 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Provision smoke-test database roles
+        run: |
+          docker run --rm \
+            --add-host=host.docker.internal:host-gateway \
+            -e NODE_ENV=production \
+            -e DATABASE_HOST=host.docker.internal \
+            -e DATABASE_PORT=5432 \
+            -e DATABASE_NAME=atara_erp \
+            -e DATABASE_USER=atara_app \
+            -e DATABASE_PASSWORD=atara_app_pass \
+            -e DATABASE_SSL=false \
+            -e MIGRATION_DATABASE_USER=atara_migrator \
+            -e MIGRATION_DATABASE_PASSWORD=atara_migrator_pass \
+            -e DATABASE_ADMIN_USER=atara_user \
+            -e DATABASE_ADMIN_PASSWORD=atara_pass \
+            atara-erp:ci-${{ github.sha }} \
+            node dist/database/provision-roles.js
+
+      - name: Apply smoke-test database migrations
+        run: |
+          docker run --rm \
+            --add-host=host.docker.internal:host-gateway \
+            -e NODE_ENV=production \
+            -e DATABASE_HOST=host.docker.internal \
+            -e DATABASE_PORT=5432 \
+            -e DATABASE_NAME=atara_erp \
+            -e DATABASE_USER=atara_app \
+            -e DATABASE_PASSWORD=atara_app_pass \
+            -e DATABASE_SSL=false \
+            -e MIGRATION_DATABASE_USER=atara_migrator \
+            -e MIGRATION_DATABASE_PASSWORD=atara_migrator_pass \
+            atara-erp:ci-${{ github.sha }} \
+            node dist/database/migrate.js up
+
       - name: Start container for smoke test
         run: |
           docker run -d \
             --name atara-erp-smoke \
+            --add-host=host.docker.internal:host-gateway \
             -p 3000:3000 \
             -e NODE_ENV=production \
             -e PORT=3000 \
             -e API_PREFIX=api/v1 \
             -e JWT_SECRET=ci-smoke-test-secret-minimum-32-characters-long \
-            -e DATABASE_HOST=127.0.0.1 \
+            -e DATABASE_HOST=host.docker.internal \
             -e DATABASE_PORT=5432 \
-            -e DATABASE_USER=atara_user \
-            -e DATABASE_PASSWORD=atara_pass \
+            -e DATABASE_USER=atara_app \
+            -e DATABASE_PASSWORD=atara_app_pass \
             -e DATABASE_NAME=atara_erp \
             -e DATABASE_SSL=false \
             -e DEFAULT_CURRENCY=EGP \
@@ -56,19 +105,19 @@ jobs:
             -e DECIMAL_SCALE=6 \
             atara-erp:ci-${{ github.sha }}
 
-      - name: Wait for health endpoint
+      - name: Wait for readiness endpoint
         run: |
           set -euo pipefail
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3000/api/v1/health -o /tmp/health.json \
-              && grep -q '"status":"ok"' /tmp/health.json; then
-              cat /tmp/health.json
+            if curl -fsS http://127.0.0.1:3000/api/v1/health/ready -o /tmp/ready.json \
+              && node -e "const body = require('/tmp/ready.json'); if (body.data?.status !== 'ready' || body.data?.checks?.migrations?.status !== 'up') process.exit(1);"; then
+              cat /tmp/ready.json
               exit 0
             fi
-            echo "Attempt ${attempt}/30: waiting for API..."
+            echo "Attempt ${attempt}/30: waiting for readiness..."
             sleep 2
           done
-          echo "Health check failed; container logs:"
+          echo "Readiness check failed; container logs:"
           docker logs atara-erp-smoke
           exit 1
 

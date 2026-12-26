@@ -1,25 +1,23 @@
 import 'dotenv/config';
 import { join } from 'node:path';
 import { Pool } from 'pg';
+import { resolveMigrationDatabaseConfig } from './database-env';
+import { parseMigrationCommand } from './migration-command';
 import { MigrationRunner } from './migration-runner';
 
 async function main(): Promise<void> {
-  const command = process.argv[2] ?? 'up';
-
-  if (command !== 'up' && command !== 'status') {
-    throw new Error(`Unknown migration command: ${command}. Use "up" or "status".`);
-  }
-
+  const command = parseMigrationCommand(process.argv.slice(2));
+  const config = resolveMigrationDatabaseConfig();
   const pool = new Pool({
-    host: process.env.DATABASE_HOST ?? 'localhost',
-    port: Number(process.env.DATABASE_PORT ?? 5432),
-    user: process.env.DATABASE_USER ?? 'atara_user',
-    password: process.env.DATABASE_PASSWORD ?? 'atara_pass',
-    database: process.env.DATABASE_NAME ?? 'atara_erp',
+    host: config.host,
+    port: config.port,
+    user: config.user,
+    password: config.password,
+    database: config.database,
     max: 1,
     connectionTimeoutMillis: 5_000,
     application_name: 'atara-erp-migrations',
-    ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
   });
 
   try {
@@ -30,8 +28,19 @@ async function main(): Promise<void> {
         console.log(message),
       );
 
-      if (command === 'up') {
+      if (command.command === 'up') {
         await runner.run();
+        return;
+      }
+
+      if (command.command === 'down') {
+        const result = await runner.rollback({
+          steps: command.steps,
+          allowDestructive: command.allowDestructive,
+        });
+        if (result.rolledBack.length === 0) {
+          console.log('No applied migrations to roll back');
+        }
         return;
       }
 

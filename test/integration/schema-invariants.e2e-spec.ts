@@ -59,7 +59,7 @@ describe('Schema invariants (integration)', () => {
   });
 
   it('applies all migrations into schema_migrations', async () => {
-    const result = await db.query<VersionRow>(
+    const result = await db.queryAsMigrator<VersionRow>(
       'SELECT version FROM schema_migrations ORDER BY version',
     );
 
@@ -148,7 +148,7 @@ describe('Schema invariants (integration)', () => {
     expect(requireRow(posted.rows, 'posted service invoice').status).toBe('POSTED');
   });
 
-  it('rejects UPDATE and DELETE on stock_movements and treasury_transactions', async () => {
+  it('denies runtime mutation of ledgers and keeps trigger defense in depth', async () => {
     const movement = await seedOpeningStock(db, {
       warehouseId,
       itemId: item.itemId,
@@ -160,10 +160,10 @@ describe('Schema invariants (integration)', () => {
 
     await expect(
       db.query('UPDATE stock_movements SET qty_change = 1 WHERE id = $1::bigint', [movement.id]),
-    ).rejects.toMatchObject({ code: '55000' });
+    ).rejects.toMatchObject({ code: '42501' });
     await expect(
       db.query('DELETE FROM stock_movements WHERE id = $1::bigint', [movement.id]),
-    ).rejects.toMatchObject({ code: '55000' });
+    ).rejects.toMatchObject({ code: '42501' });
 
     const account = await treasuryService.createFinancialAccount({
       code: 'CASH1',
@@ -182,9 +182,20 @@ describe('Schema invariants (integration)', () => {
       db.query('UPDATE treasury_transactions SET amount_signed = 1 WHERE id = $1::bigint', [
         posted.treasuryTransaction.id,
       ]),
-    ).rejects.toMatchObject({ code: '55000' });
+    ).rejects.toMatchObject({ code: '42501' });
     await expect(
       db.query('DELETE FROM treasury_transactions WHERE id = $1::bigint', [
+        posted.treasuryTransaction.id,
+      ]),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      db.queryAsMigrator('UPDATE stock_movements SET qty_change = 1 WHERE id = $1::bigint', [
+        movement.id,
+      ]),
+    ).rejects.toMatchObject({ code: '55000' });
+    await expect(
+      db.queryAsMigrator('DELETE FROM treasury_transactions WHERE id = $1::bigint', [
         posted.treasuryTransaction.id,
       ]),
     ).rejects.toMatchObject({ code: '55000' });

@@ -1,13 +1,13 @@
+DROP TABLE opening_balance_treasury_lines;
+DROP TABLE opening_balance_party_lines;
+DROP TABLE opening_balance_stock_lines;
+DROP TABLE opening_balances;
+
 DROP FUNCTION validate_opening_balance_document();
 DROP FUNCTION validate_opening_balance_treasury_line();
 DROP FUNCTION validate_opening_balance_party_line();
 DROP FUNCTION validate_opening_balance_stock_line();
 DROP FUNCTION validate_opening_balance_reversal_document();
-
-DROP TABLE opening_balance_treasury_lines;
-DROP TABLE opening_balance_party_lines;
-DROP TABLE opening_balance_stock_lines;
-DROP TABLE opening_balances;
 
 DROP TYPE opening_party_direction;
 DROP SEQUENCE opening_balance_doc_no_seq;
