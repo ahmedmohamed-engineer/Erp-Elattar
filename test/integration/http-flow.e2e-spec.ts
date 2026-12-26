@@ -417,6 +417,7 @@ describe('HTTP flows (integration)', () => {
     const uom = await request(server())
       .post('/api/v1/catalog/uoms')
       .set(auth)
+      .set('idempotency-key', 'http-flow-uom-create')
       .send({ code: 'PCS', nameAr: 'Piece', dimension: 'COUNT' })
       .expect(201);
     const uomId = apiData<UomRecord>(uom).id;

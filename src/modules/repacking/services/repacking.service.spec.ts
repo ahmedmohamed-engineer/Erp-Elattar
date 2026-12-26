@@ -179,7 +179,10 @@ function createCatalogMock(): Mocked<CatalogService> {
     getCategory: jest.fn(),
     createCategory: jest.fn(),
     updateCategory: jest.fn(),
+    listUoms: jest.fn(),
+    getUom: jest.fn(),
     createUom: jest.fn(),
+    updateUom: jest.fn(),
     createItem: jest.fn(),
     addItemUom: jest.fn(),
   };

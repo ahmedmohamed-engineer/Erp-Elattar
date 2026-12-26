@@ -14,20 +14,30 @@ import {
   type TransactionRunner,
 } from '../../../common/transactions/transaction-runner';
 import { UomConversionService } from '../../../common/uom/uom-conversion.service';
-import type { CategoryRecord, ItemRecord, ItemUomRecord, UomRecord } from '../catalog.types';
+import type {
+  CategoryRecord,
+  ItemRecord,
+  ItemUomRecord,
+  UomDimension,
+  UomRecord,
+} from '../catalog.types';
 import type { CreateCategoryDto } from '../dto/create-category.dto';
 import type { CreateItemUomDto } from '../dto/create-item-uom.dto';
 import type { CreateItemDto } from '../dto/create-item.dto';
 import type { CreateUomDto } from '../dto/create-uom.dto';
 import type { ListCategoriesQueryDto } from '../dto/list-categories-query.dto';
 import type { ListItemsQueryDto } from '../dto/list-items-query.dto';
+import type { ListUomsQueryDto } from '../dto/list-uoms-query.dto';
 import type { UpdateCategoryDto } from '../dto/update-category.dto';
 import type { UpdateItemDto } from '../dto/update-item.dto';
+import type { UpdateUomDto } from '../dto/update-uom.dto';
 import type {
   CategoryChanges,
   CategoryPage,
   ItemChanges,
   ItemPage,
+  UomChanges,
+  UomPage,
 } from '../repositories/catalog.repository';
 import { CatalogRepository } from '../repositories/catalog.repository';
 
@@ -36,9 +46,35 @@ const MONEY_SCALE = 4;
 const CONVERSION_FACTOR_SCALE = 10;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
+const UOM_DIMENSIONS: readonly UomDimension[] = ['MASS', 'VOLUME', 'COUNT', 'LENGTH'];
 
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
+}
+
+function normalizeUomCode(value: string): string {
+  const normalized = normalizeCode(value);
+  if (normalized === '') {
+    throw new DomainValidationException('Unit of measure code must not be blank');
+  }
+  return normalized;
+}
+
+function normalizeUomName(value: string): string {
+  const normalized = value.trim();
+  if (normalized === '') {
+    throw new DomainValidationException('Unit of measure nameAr must not be blank');
+  }
+  return normalized;
+}
+
+function normalizeUomDimension(value: UomDimension): UomDimension {
+  if (!UOM_DIMENSIONS.includes(value)) {
+    throw new DomainValidationException('Unit of measure dimension is invalid', {
+      dimension: value,
+    });
+  }
+  return value;
 }
 
 function normalizeCategoryCode(value: string): string {
@@ -125,6 +161,11 @@ export interface ListCategoriesResult extends CategoryPage {
   pageSize: number;
 }
 
+export interface ListUomsResult extends UomPage {
+  page: number;
+  pageSize: number;
+}
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -198,6 +239,48 @@ export class CatalogService {
       ...(query.categoryId === undefined ? {} : { categoryId: query.categoryId }),
       ...(query.baseUomId === undefined ? {} : { baseUomId: query.baseUomId }),
       ...(query.itemType === undefined ? {} : { itemType: query.itemType }),
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(search === undefined ? {} : { search }),
+      limit: pageSize,
+      offset,
+    });
+
+    return {
+      items: result.items,
+      total: result.total,
+      page: effectivePage,
+      pageSize,
+    };
+  }
+
+  async listUoms(query: ListUomsQueryDto = {}): Promise<ListUomsResult> {
+    const pageSize = query.limit ?? query.pageSize ?? DEFAULT_PAGE_SIZE;
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+      throw new DomainValidationException('Pagination limit must be between 1 and 100', {
+        limit: pageSize,
+      });
+    }
+
+    const page = query.page ?? 1;
+    if (!Number.isInteger(page) || page < 1) {
+      throw new DomainValidationException('Pagination page must be a positive integer', { page });
+    }
+
+    const offset = query.offset ?? (page - 1) * pageSize;
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new DomainValidationException('Pagination offset must be a non-negative integer', {
+        offset,
+      });
+    }
+
+    const effectivePage = query.offset === undefined ? page : Math.floor(offset / pageSize) + 1;
+    const search = normalizeOptionalText(query.search) ?? undefined;
+    const code = query.code === undefined ? undefined : normalizeUomCode(query.code);
+    const result = await this.catalogRepository.listUoms({
+      ...(code === undefined ? {} : { code }),
+      ...(query.dimension === undefined
+        ? {}
+        : { dimension: normalizeUomDimension(query.dimension) }),
       ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(search === undefined ? {} : { search }),
       limit: pageSize,
@@ -332,16 +415,100 @@ export class CatalogService {
 
   async createUom(dto: CreateUomDto): Promise<UomRecord> {
     return this.transactionRunner.run(async (tx: TransactionContext): Promise<UomRecord> => {
-      return this.catalogRepository.insertUom(
+      const input = {
+        code: normalizeUomCode(dto.code),
+        nameAr: normalizeUomName(dto.nameAr),
+        nameEn: normalizeOptionalText(dto.nameEn),
+        dimension: normalizeUomDimension(dto.dimension),
+      };
+
+      await this.assertUomUnique(
         {
-          code: normalizeCode(dto.code),
-          nameAr: dto.nameAr.trim(),
-          nameEn: normalizeOptionalText(dto.nameEn),
-          dimension: dto.dimension,
+          code: input.code,
+          nameAr: input.nameAr,
+          nameEn: input.nameEn,
         },
         tx.client,
       );
+
+      return this.catalogRepository.insertUom(input, tx.client);
     });
+  }
+
+  async getUom(id: string, client?: PoolClient): Promise<UomRecord> {
+    const uom = await this.catalogRepository.findUomById(id, client);
+    if (uom === null) {
+      throw new EntityNotFoundException('Unit of measure', id);
+    }
+    return uom;
+  }
+
+  async updateUom(id: string, dto: UpdateUomDto): Promise<UomRecord> {
+    return this.transactionRunner.run(async (tx: TransactionContext): Promise<UomRecord> => {
+      const existing = await this.catalogRepository.lockUomForUpdate(id, tx.client);
+      if (existing === null) {
+        throw new EntityNotFoundException('Unit of measure', id);
+      }
+
+      const changes: UomChanges = {};
+
+      if (dto.code !== undefined) {
+        changes.code = normalizeUomCode(dto.code);
+      }
+      if (dto.nameAr !== undefined) {
+        changes.nameAr = normalizeUomName(dto.nameAr);
+      }
+      if (dto.nameEn !== undefined) {
+        changes.nameEn = normalizeOptionalText(dto.nameEn);
+      }
+      if (dto.dimension !== undefined) {
+        const dimension = normalizeUomDimension(dto.dimension);
+        if (dimension !== existing.dimension) {
+          const referenced = await this.catalogRepository.isUomReferenced(id, tx.client);
+          if (referenced) {
+            throw new DomainValidationException(
+              'Unit of measure dimension cannot be changed while referenced by items',
+              { uomId: id, dimension },
+            );
+          }
+        }
+        changes.dimension = dimension;
+      }
+      if (dto.isActive !== undefined) {
+        changes.isActive = dto.isActive;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        throw new DomainValidationException('At least one field must be provided for update');
+      }
+
+      await this.assertUomUnique(
+        {
+          ...(changes.code === undefined ? {} : { code: changes.code }),
+          ...(changes.nameAr === undefined ? {} : { nameAr: changes.nameAr }),
+          ...(changes.nameEn === undefined ? {} : { nameEn: changes.nameEn }),
+          excludeId: id,
+        },
+        tx.client,
+      );
+
+      return this.catalogRepository.updateUom(id, changes, tx.client);
+    });
+  }
+
+  private async assertUomUnique(
+    filter: {
+      code?: string;
+      nameAr?: string;
+      nameEn?: string | null;
+      excludeId?: string;
+    },
+    client: PoolClient,
+  ): Promise<void> {
+    const conflict = await this.catalogRepository.findUomConflict(filter, client);
+    if (conflict !== null && conflict !== undefined) {
+      throw new DuplicateResourceException('Unit of measure', conflict.field, conflict.value);
+    }
   }
 
   async createItem(dto: CreateItemDto): Promise<ItemRecord> {
@@ -403,10 +570,20 @@ export class CatalogService {
       if (baseUom === null) {
         throw new EntityNotFoundException('Unit of measure', item.baseUomId);
       }
+      if (!baseUom.isActive) {
+        throw new DomainValidationException('Base unit of measure is inactive', {
+          baseUomId: baseUom.id,
+        });
+      }
 
       const uom = await this.catalogRepository.findUomById(dto.uomId, tx.client);
       if (uom === null) {
         throw new EntityNotFoundException('Unit of measure', dto.uomId);
+      }
+      if (!uom.isActive) {
+        throw new DomainValidationException('Unit of measure is inactive', {
+          uomId: uom.id,
+        });
       }
 
       if (uom.dimension !== baseUom.dimension) {
