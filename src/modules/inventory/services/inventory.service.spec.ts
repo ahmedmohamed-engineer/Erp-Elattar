@@ -147,6 +147,8 @@ function createRepositoryMock(): Mocked<InventoryRepository> {
 function createCatalogMock(): Mocked<CatalogService> {
   return {
     getItem: jest.fn(),
+    listItems: jest.fn(),
+    updateItem: jest.fn(),
     getConversionFactor: jest.fn(),
     getConversionFactorByUom: jest.fn(),
     createCategory: jest.fn(),

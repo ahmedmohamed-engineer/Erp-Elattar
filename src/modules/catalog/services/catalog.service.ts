@@ -18,18 +18,23 @@ import type { CreateCategoryDto } from '../dto/create-category.dto';
 import type { CreateItemUomDto } from '../dto/create-item-uom.dto';
 import type { CreateItemDto } from '../dto/create-item.dto';
 import type { CreateUomDto } from '../dto/create-uom.dto';
+import type { ListItemsQueryDto } from '../dto/list-items-query.dto';
+import type { UpdateItemDto } from '../dto/update-item.dto';
+import type { ItemChanges, ItemPage } from '../repositories/catalog.repository';
 import { CatalogRepository } from '../repositories/catalog.repository';
 
 const QUANTITY_SCALE = 6;
 const MONEY_SCALE = 4;
 const CONVERSION_FACTOR_SCALE = 10;
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
 }
 
-function normalizeOptionalText(value: string | undefined): string | null {
-  if (value === undefined) {
+function normalizeOptionalText(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) {
     return null;
   }
   const trimmed = value.trim();
@@ -60,12 +65,83 @@ function normalizeMoney(value: string): string {
   return DecimalMath.toScaledString(amount, MONEY_SCALE);
 }
 
+function normalizeOptionalMinStockAlert(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (value.trim() === '') {
+    throw new DomainValidationException('Minimum stock alert must be a non-negative decimal', {
+      value,
+    });
+  }
+  const quantity = DecimalMath.of(value);
+  if (!quantity.isFinite() || quantity.isNegative()) {
+    throw new DomainValidationException('Minimum stock alert must be a non-negative decimal', {
+      value,
+    });
+  }
+  return DecimalMath.toScaledString(quantity, QUANTITY_SCALE);
+}
+
+function normalizeRequiredText(value: string, field: string): string {
+  const normalized = value.trim();
+  if (normalized === '') {
+    throw new DomainValidationException(`Item ${field} must not be blank`);
+  }
+  return normalized;
+}
+
+export interface ListItemsResult extends ItemPage {
+  page: number;
+  pageSize: number;
+}
+
 @Injectable()
 export class CatalogService {
   constructor(
     private readonly catalogRepository: CatalogRepository,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
   ) {}
+
+  async listItems(query: ListItemsQueryDto = {}): Promise<ListItemsResult> {
+    const pageSize = query.limit ?? query.pageSize ?? DEFAULT_PAGE_SIZE;
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+      throw new DomainValidationException('Pagination limit must be between 1 and 100', {
+        limit: pageSize,
+      });
+    }
+
+    const page = query.page ?? 1;
+    if (!Number.isInteger(page) || page < 1) {
+      throw new DomainValidationException('Pagination page must be a positive integer', { page });
+    }
+
+    const offset = query.offset ?? (page - 1) * pageSize;
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new DomainValidationException('Pagination offset must be a non-negative integer', {
+        offset,
+      });
+    }
+
+    const effectivePage = query.offset === undefined ? page : Math.floor(offset / pageSize) + 1;
+    const search = normalizeOptionalText(query.search) ?? undefined;
+    const result = await this.catalogRepository.listItems({
+      ...(query.categoryId === undefined ? {} : { categoryId: query.categoryId }),
+      ...(query.baseUomId === undefined ? {} : { baseUomId: query.baseUomId }),
+      ...(query.itemType === undefined ? {} : { itemType: query.itemType }),
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(search === undefined ? {} : { search }),
+      limit: pageSize,
+      offset,
+    });
+
+    return {
+      items: result.items,
+      total: result.total,
+      page: effectivePage,
+      pageSize,
+    };
+  }
 
   async createCategory(dto: CreateCategoryDto): Promise<CategoryRecord> {
     return this.transactionRunner.run(async (tx: TransactionContext): Promise<CategoryRecord> => {
@@ -190,6 +266,71 @@ export class CatalogService {
         },
         tx.client,
       );
+    });
+  }
+
+  async updateItem(id: string, dto: UpdateItemDto): Promise<ItemRecord> {
+    return this.transactionRunner.run(async (tx: TransactionContext): Promise<ItemRecord> => {
+      const existing = await this.catalogRepository.lockItemForUpdate(id, tx.client);
+      if (existing === null) {
+        throw new EntityNotFoundException('Item', id);
+      }
+
+      if (dto.baseUomId !== undefined && dto.baseUomId !== existing.baseUomId) {
+        throw new DomainValidationException(
+          'Base unit of measure cannot be changed after item creation',
+          { itemId: id, baseUomId: dto.baseUomId },
+        );
+      }
+
+      const changes: ItemChanges = {};
+
+      if (dto.categoryId !== undefined && dto.categoryId !== existing.categoryId) {
+        const category = await this.catalogRepository.findCategoryById(dto.categoryId, tx.client);
+        if (category === null) {
+          throw new EntityNotFoundException('Category', dto.categoryId);
+        }
+        changes.categoryId = dto.categoryId;
+      }
+
+      if (dto.sku !== undefined) {
+        const sku = normalizeCode(dto.sku);
+        if (sku !== existing.sku) {
+          if (await this.catalogRepository.hasStockMovements(id, tx.client)) {
+            throw new DomainValidationException(
+              'Item SKU cannot be changed after stock movements exist',
+              { itemId: id },
+            );
+          }
+          changes.sku = sku;
+        }
+      }
+
+      if (dto.nameAr !== undefined) {
+        changes.nameAr = normalizeRequiredText(dto.nameAr, 'nameAr');
+      }
+
+      if (dto.nameEn !== undefined) {
+        changes.nameEn = normalizeOptionalText(dto.nameEn);
+      }
+
+      if (dto.itemType !== undefined) {
+        changes.itemType = dto.itemType;
+      }
+
+      if (dto.minStockAlert !== undefined) {
+        changes.minStockAlert = normalizeOptionalMinStockAlert(dto.minStockAlert);
+      }
+
+      if (dto.isActive !== undefined) {
+        changes.isActive = dto.isActive;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        throw new DomainValidationException('At least one field must be provided for update');
+      }
+
+      return this.catalogRepository.updateItem(id, changes, tx.client);
     });
   }
 

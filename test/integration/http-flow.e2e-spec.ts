@@ -421,6 +421,7 @@ describe('HTTP flows (integration)', () => {
     const item = await request(server())
       .post('/api/v1/catalog/items')
       .set(auth)
+      .set('idempotency-key', 'http-flow-item-create')
       .send({
         categoryId,
         baseUomId: uomId,
