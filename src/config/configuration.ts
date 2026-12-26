@@ -38,8 +38,8 @@ export default function configuration(): AppConfiguration {
     database: {
       host: process.env.DATABASE_HOST ?? 'db',
       port: Number(process.env.DATABASE_PORT ?? 5432),
-      user: process.env.DATABASE_USER ?? 'atara_user',
-      password: process.env.DATABASE_PASSWORD ?? 'atara_pass',
+      user: process.env.DATABASE_USER ?? 'atara_app',
+      password: process.env.DATABASE_PASSWORD ?? '',
       name: process.env.DATABASE_NAME ?? 'atara_erp',
       poolMax: Number(process.env.DATABASE_POOL_MAX ?? 10),
       ssl: process.env.DATABASE_SSL === 'true',

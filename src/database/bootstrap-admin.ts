@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { Pool } from 'pg';
 import { hashPassword } from '../modules/auth/services/password.service';
+import { resolveRuntimeDatabaseConfig } from './database-env';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
 
@@ -22,15 +23,16 @@ async function main(): Promise<void> {
   }
 
   const passwordHash = await hashPassword(password);
+  const databaseConfig = resolveRuntimeDatabaseConfig();
   const pool = new Pool({
-    host: process.env.DATABASE_HOST ?? 'localhost',
-    port: Number(process.env.DATABASE_PORT ?? 5432),
-    user: process.env.DATABASE_USER ?? 'atara_user',
-    password: process.env.DATABASE_PASSWORD ?? 'atara_pass',
-    database: process.env.DATABASE_NAME ?? 'atara_erp',
+    host: databaseConfig.host,
+    port: databaseConfig.port,
+    user: databaseConfig.user,
+    password: databaseConfig.password,
+    database: databaseConfig.database,
     max: 1,
     connectionTimeoutMillis: 5_000,
-    ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+    ssl: databaseConfig.ssl ? { rejectUnauthorized: false } : undefined,
   });
 
   try {

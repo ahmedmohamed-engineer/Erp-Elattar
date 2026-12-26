@@ -390,7 +390,7 @@ describe('Opening balances (integration)', () => {
     const original = await openingBalancesService.createOpeningBalance(openingPayload());
     const batchId = original.stockLines[0]?.batchId;
     if (batchId === undefined) throw new Error('Expected batch id');
-    await db.withClient(async (client) => {
+    await db.withAdminClient(async (client) => {
       await client.query('BEGIN');
       try {
         await client.query('SET LOCAL session_replication_role = replica');
