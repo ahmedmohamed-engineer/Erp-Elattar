@@ -100,6 +100,10 @@ function createRepositoryMock(): Mocked<CatalogRepository> {
     findCategoryById: jest.fn(),
     findUomById: jest.fn(),
     findItemById: jest.fn(),
+    listItems: jest.fn(),
+    lockItemForUpdate: jest.fn(),
+    updateItem: jest.fn(),
+    hasStockMovements: jest.fn(),
     findItemUomByItemAndUom: jest.fn(),
     findItemUomById: jest.fn(),
     insertCategory: jest.fn(),
@@ -298,6 +302,107 @@ describe('CatalogService', () => {
       await expect(service.getConversionFactorByUom(item.id, volumeUom.id)).resolves.toBe(
         '1000.0000000000',
       );
+    });
+  });
+
+  describe('listItems', () => {
+    it('applies filters and pagination defaults', async () => {
+      repository.listItems.mockResolvedValue({ items: [item], total: 1 });
+
+      const result = await service.listItems({
+        categoryId: category.id,
+        itemType: 'STOCKED',
+        isActive: true,
+        search: '  sku  ',
+      });
+
+      expect(repository.listItems).toHaveBeenCalledWith({
+        categoryId: category.id,
+        itemType: 'STOCKED',
+        isActive: true,
+        search: 'sku',
+        limit: 20,
+        offset: 0,
+      });
+      expect(result).toEqual({ items: [item], total: 1, page: 1, pageSize: 20 });
+    });
+
+    it('normalizes explicit offset into page metadata', async () => {
+      repository.listItems.mockResolvedValue({ items: [], total: 0 });
+
+      const result = await service.listItems({ limit: 10, offset: 20 });
+
+      expect(result.page).toBe(3);
+      expect(result.pageSize).toBe(10);
+      expect(repository.listItems).toHaveBeenCalledWith({ limit: 10, offset: 20 });
+    });
+
+    it('rejects an out-of-range page size', async () => {
+      await expect(service.listItems({ limit: 101 })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.listItems).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateItem', () => {
+    beforeEach(() => {
+      repository.lockItemForUpdate.mockResolvedValue(item);
+      repository.findCategoryById.mockResolvedValue(category);
+      repository.hasStockMovements.mockResolvedValue(false);
+      repository.updateItem.mockResolvedValue(item);
+    });
+
+    it('updates metadata and clears nullable fields', async () => {
+      const result = await service.updateItem(item.id, {
+        sku: ' new-sku ',
+        nameAr: ' اسم جديد ',
+        nameEn: null,
+        minStockAlert: null,
+        isActive: false,
+      });
+
+      expect(repository.updateItem).toHaveBeenCalledWith(
+        item.id,
+        {
+          sku: 'NEW-SKU',
+          nameAr: 'اسم جديد',
+          nameEn: null,
+          minStockAlert: null,
+          isActive: false,
+        },
+        transactionRunner.client,
+      );
+      expect(result).toBe(item);
+    });
+
+    it('rejects changing the base UoM or SKU after stock movements', async () => {
+      await expect(service.updateItem(item.id, { baseUomId: volumeUom.id })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.updateItem).not.toHaveBeenCalled();
+
+      repository.hasStockMovements.mockResolvedValue(true);
+      await expect(service.updateItem(item.id, { sku: 'NEW-SKU' })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('rejects an empty update and an unknown category', async () => {
+      await expect(service.updateItem(item.id, {})).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+
+      repository.findCategoryById.mockResolvedValue(null);
+      await expect(service.updateItem(item.id, { categoryId: category.id })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      await expect(
+        service.updateItem(item.id, {
+          categoryId: '0b9c1e5a-9999-4999-8999-999999999999',
+        }),
+      ).rejects.toBeInstanceOf(EntityNotFoundException);
     });
   });
 

@@ -39,6 +39,31 @@ export interface NewItem {
   minStockAlert: string | null;
 }
 
+export interface ItemChanges {
+  categoryId?: string;
+  sku?: string;
+  nameAr?: string;
+  nameEn?: string | null;
+  itemType?: ItemType;
+  minStockAlert?: string | null;
+  isActive?: boolean;
+}
+
+export interface ListItemsFilter {
+  categoryId?: string;
+  baseUomId?: string;
+  itemType?: ItemType;
+  isActive?: boolean;
+  search?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface ItemPage {
+  items: ItemRecord[];
+  total: number;
+}
+
 export interface NewItemUom {
   itemId: string;
   uomId: string;
@@ -96,6 +121,14 @@ interface ItemUomRow extends QueryResultRow {
   is_base: boolean;
   created_at: Date;
   updated_at: Date;
+}
+
+interface CountRow extends QueryResultRow {
+  total: number;
+}
+
+interface ExistsRow extends QueryResultRow {
+  exists: boolean;
 }
 
 interface PostgresError {
@@ -209,6 +242,76 @@ export class CatalogRepository {
     return row === undefined ? null : mapItem(row);
   }
 
+  async listItems(filter: ListItemsFilter, client?: PoolClient): Promise<ItemPage> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (filter.categoryId !== undefined) {
+      values.push(filter.categoryId);
+      conditions.push(`category_id = $${values.length}`);
+    }
+    if (filter.baseUomId !== undefined) {
+      values.push(filter.baseUomId);
+      conditions.push(`base_uom_id = $${values.length}`);
+    }
+    if (filter.itemType !== undefined) {
+      values.push(filter.itemType);
+      conditions.push(`item_type = $${values.length}::item_type`);
+    }
+    if (filter.isActive !== undefined) {
+      values.push(filter.isActive);
+      conditions.push(`is_active = $${values.length}`);
+    }
+    if (filter.search !== undefined && filter.search.trim() !== '') {
+      const escaped = filter.search.trim().replace(/[\\%_]/g, '\\$&');
+      values.push(`%${escaped}%`);
+      conditions.push(
+        `(sku ILIKE $${values.length} ESCAPE '\\' OR name_ar ILIKE $${values.length} ESCAPE '\\' OR COALESCE(name_en, '') ILIKE $${values.length} ESCAPE '\\')`,
+      );
+    }
+
+    const whereClause = conditions.length === 0 ? '' : `WHERE ${conditions.join(' AND ')}`;
+    const countResult = await this.runQuery<CountRow>(
+      `SELECT count(*)::int AS total FROM items ${whereClause}`,
+      values,
+      client,
+    );
+    const total = countResult.rows[0]?.total ?? 0;
+
+    const listValues = [...values, filter.limit, filter.offset];
+    const limitParam = values.length + 1;
+    const offsetParam = values.length + 2;
+    const result = await this.runQuery<ItemRow>(
+      `SELECT id, category_id, base_uom_id, sku, name_ar, name_en, item_type,
+              min_stock_alert, is_active, created_at, updated_at
+         FROM items
+         ${whereClause}
+        ORDER BY created_at, id
+        LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      listValues,
+      client,
+    );
+
+    return {
+      items: result.rows.map(mapItem),
+      total,
+    };
+  }
+
+  async lockItemForUpdate(id: string, client?: PoolClient): Promise<ItemRecord | null> {
+    const result = await this.runQuery<ItemRow>(
+      `SELECT id, category_id, base_uom_id, sku, name_ar, name_en, item_type,
+              min_stock_alert, is_active, created_at, updated_at
+         FROM items
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapItem(row);
+  }
+
   async findItemUomByItemAndUom(
     itemId: string,
     uomId: string,
@@ -243,6 +346,76 @@ export class CatalogRepository {
     return row === undefined ? null : mapItemUom(row);
   }
 
+  async updateItem(id: string, changes: ItemChanges, client?: PoolClient): Promise<ItemRecord> {
+    const assignments: string[] = [];
+    const values: unknown[] = [];
+
+    if (changes.categoryId !== undefined) {
+      values.push(changes.categoryId);
+      assignments.push(`category_id = $${values.length}`);
+    }
+    if (changes.sku !== undefined) {
+      values.push(changes.sku);
+      assignments.push(`sku = $${values.length}`);
+    }
+    if (changes.nameAr !== undefined) {
+      values.push(changes.nameAr);
+      assignments.push(`name_ar = $${values.length}`);
+    }
+    if (changes.nameEn !== undefined) {
+      values.push(changes.nameEn);
+      assignments.push(`name_en = $${values.length}`);
+    }
+    if (changes.itemType !== undefined) {
+      values.push(changes.itemType);
+      assignments.push(`item_type = $${values.length}`);
+    }
+    if (changes.minStockAlert !== undefined) {
+      values.push(changes.minStockAlert);
+      assignments.push(`min_stock_alert = $${values.length}`);
+    }
+    if (changes.isActive !== undefined) {
+      values.push(changes.isActive);
+      assignments.push(`is_active = $${values.length}`);
+    }
+
+    if (assignments.length === 0) {
+      throw new DomainValidationException('At least one field must be provided for update');
+    }
+
+    values.push(id);
+    const idParam = values.length;
+    assignments.push('updated_at = now()');
+
+    try {
+      const result = await this.runQuery<ItemRow>(
+        `UPDATE items
+            SET ${assignments.join(', ')}
+          WHERE id = $${idParam}
+          RETURNING id, category_id, base_uom_id, sku, name_ar, name_en, item_type,
+                    min_stock_alert, is_active, created_at, updated_at`,
+        values,
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('items UPDATE returned no row');
+      }
+      return mapItem(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(error, 'Item', 'sku', changes.sku ?? '');
+    }
+  }
+
+  async hasStockMovements(itemId: string, client?: PoolClient): Promise<boolean> {
+    const result = await this.runQuery<ExistsRow>(
+      `SELECT EXISTS (SELECT 1 FROM stock_movements WHERE item_id = $1) AS exists`,
+      [itemId],
+      client,
+    );
+    return result.rows[0]?.exists ?? false;
+  }
+
   async insertCategory(input: NewCategory, client?: PoolClient): Promise<CategoryRecord> {
     try {
       const result = await this.runQuery<CategoryRow>(
@@ -258,7 +431,7 @@ export class CatalogRepository {
       }
       return mapCategory(row);
     } catch (error: unknown) {
-      this.rethrowMapped(error, 'Category');
+      this.rethrowMapped(error, 'Category', 'code', input.code);
     }
   }
 
@@ -277,7 +450,7 @@ export class CatalogRepository {
       }
       return mapUom(row);
     } catch (error: unknown) {
-      this.rethrowMapped(error, 'Unit of measure');
+      this.rethrowMapped(error, 'Unit of measure', 'code', input.code);
     }
   }
 
@@ -305,7 +478,7 @@ export class CatalogRepository {
       }
       return mapItem(row);
     } catch (error: unknown) {
-      this.rethrowMapped(error, 'Item');
+      this.rethrowMapped(error, 'Item', 'sku', input.sku);
     }
   }
 
@@ -333,7 +506,7 @@ export class CatalogRepository {
       }
       return mapItemUom(row);
     } catch (error: unknown) {
-      this.rethrowMapped(error, 'Item UoM');
+      this.rethrowMapped(error, 'Item UoM', 'barcode', input.barcode ?? '');
     }
   }
 
@@ -347,14 +520,14 @@ export class CatalogRepository {
       : client.query<T>(text, [...values]);
   }
 
-  private rethrowMapped(error: unknown, resource: string): never {
+  private rethrowMapped(error: unknown, resource: string, field: string, value: string): never {
     if (isPostgresError(error)) {
       switch (error.code) {
         case '23505':
           throw new DuplicateResourceException(
             resource,
-            error.constraint ?? 'unique constraint',
-            error.detail ?? 'duplicate value',
+            field,
+            value === '' ? (error.detail ?? 'duplicate value') : value,
           );
         case '23503':
           throw new InvalidReferenceException(`${resource}: referenced record does not exist`, {
