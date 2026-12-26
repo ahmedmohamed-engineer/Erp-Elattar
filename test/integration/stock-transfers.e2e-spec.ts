@@ -8,7 +8,6 @@ import {
 } from '../../src/common/exceptions/domain-exceptions';
 import type { ApiResponse } from '../../src/common/http/api-response';
 import { DatabaseService } from '../../src/database/database.service';
-import { InventoryService } from '../../src/modules/inventory/services/inventory.service';
 import { StockTransferService } from '../../src/modules/inventory/services/stock-transfer.service';
 import type { StockTransferWithLines } from '../../src/modules/inventory/stock-transfer.types';
 import {
@@ -17,6 +16,7 @@ import {
   seedAltItemUom,
   seedCategory,
   seedItem,
+  seedOpeningStock,
   seedUom,
   seedWarehouse,
   type SeededActor,
@@ -77,7 +77,6 @@ function isoDateOffset(days: number): string {
 describe('Stock transfers (integration)', () => {
   let app: INestApplication;
   let db: IntegrationDatabase;
-  let inventoryService: InventoryService;
   let transferService: StockTransferService;
   let actor: SeededActor;
   let item: SeededItem;
@@ -87,7 +86,6 @@ describe('Stock transfers (integration)', () => {
   beforeAll(async () => {
     db = await createIntegrationDatabase();
     app = await createIntegrationApp();
-    inventoryService = app.get(InventoryService);
     transferService = app.get(StockTransferService);
   });
 
@@ -112,7 +110,7 @@ describe('Stock transfers (integration)', () => {
   }
 
   async function seedSourceStock(quantity = '10'): Promise<string> {
-    const inbound = await inventoryService.recordInbound({
+    const inbound = await seedOpeningStock(db, {
       warehouseId: fromWarehouseId,
       itemId: item.itemId,
       quantity,
@@ -120,7 +118,6 @@ describe('Stock transfers (integration)', () => {
       batchNumber: 'LOT-T1',
       productionDate: isoDateOffset(-5),
       expiryDate: isoDateOffset(180),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     return inbound.batchId;
@@ -154,6 +151,7 @@ describe('Stock transfers (integration)', () => {
 
   it('creates a draft via HTTP, converts UoM, enforces roles, and is idempotent', async () => {
     const sourceBatchId = await seedSourceStock();
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'transfer-cashier' });
     const boxUomId = await seedUom(db, { code: 'BOX', dimension: 'COUNT' });
     await seedAltItemUom(db, { itemId: item.itemId, uomId: boxUomId, conversionFactor: '12' });
     const body = transferBody(sourceBatchId, { quantity: '2', uomId: boxUomId });
@@ -162,7 +160,6 @@ describe('Stock transfers (integration)', () => {
     const created = await request(server())
       .post('/api/v1/inventory/transfers')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(created.status).toBe(201);
@@ -187,7 +184,6 @@ describe('Stock transfers (integration)', () => {
     const replay = await request(server())
       .post('/api/v1/inventory/transfers')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(replay.status).toBe(201);
@@ -196,23 +192,20 @@ describe('Stock transfers (integration)', () => {
     const mismatch = await request(server())
       .post('/api/v1/inventory/transfers')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(transferBody(sourceBatchId, { quantity: '1', uomId: boxUomId }));
     expect(mismatch.status).toBe(409);
 
     const forbidden = await request(server())
       .post('/api/v1/inventory/transfers')
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier')
+      .set('x-actor-id', cashier.userId)
       .set('idempotency-key', 'create-transfer-forbidden')
       .send(body);
     expect(forbidden.status).toBe(403);
 
     const fetched = await request(server())
       .get(`/api/v1/inventory/transfers/${transfer.transfer.id}`)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse');
+      .set('x-actor-id', actor.userId);
     expect(fetched.status).toBe(200);
     expect(apiData<StockTransferWithLines>(fetched).transfer.id).toBe(transfer.transfer.id);
 
@@ -254,7 +247,6 @@ describe('Stock transfers (integration)', () => {
     await request(server())
       .post(`/api/v1/inventory/transfers/${draft.transfer.id}/post`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse')
       .set('idempotency-key', key)
       .expect(201);
 
@@ -352,7 +344,7 @@ describe('Stock transfers (integration)', () => {
 
   it('reuses a matching ACTIVE destination layer and creates a new layer when cost differs', async () => {
     const sourceBatchId = await seedSourceStock('10');
-    const matching = await inventoryService.recordInbound({
+    const matching = await seedOpeningStock(db, {
       warehouseId: toWarehouseId,
       itemId: item.itemId,
       quantity: '1',
@@ -360,7 +352,6 @@ describe('Stock transfers (integration)', () => {
       batchNumber: 'LOT-T1',
       productionDate: isoDateOffset(-5),
       expiryDate: isoDateOffset(180),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const firstDraft = await transferService.createTransfer({
@@ -382,7 +373,7 @@ describe('Stock transfers (integration)', () => {
     );
     expect(matchingBatch.remaining_qty).toBe('5.000000');
 
-    const differentCost = await inventoryService.recordInbound({
+    const differentCost = await seedOpeningStock(db, {
       warehouseId: fromWarehouseId,
       itemId: item.itemId,
       quantity: '10',
@@ -390,7 +381,6 @@ describe('Stock transfers (integration)', () => {
       batchNumber: 'LOT-T2',
       productionDate: isoDateOffset(-5),
       expiryDate: isoDateOffset(180),
-      movementType: 'OPENING_BALANCE',
       createdBy: actor.userId,
     });
     const secondDraft = await transferService.createTransfer({
@@ -453,6 +443,10 @@ describe('Stock transfers (integration)', () => {
 
   it('reverses a posted transfer once with swapped warehouses and role control', async () => {
     const sourceBatchId = await seedSourceStock('10');
+    const warehouseActor = await seedActor(db, {
+      roleCode: 'warehouse',
+      username: 'transfer-reverse-warehouse',
+    });
     const draft = await transferService.createTransfer({
       fromWarehouseId,
       toWarehouseId,
@@ -464,8 +458,7 @@ describe('Stock transfers (integration)', () => {
 
     const forbidden = await request(server())
       .post(`/api/v1/inventory/transfers/${posted.transfer.id}/reverse`)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse')
+      .set('x-actor-id', warehouseActor.userId)
       .set('idempotency-key', 'reverse-forbidden')
       .send({ createdBy: actor.userId });
     expect(forbidden.status).toBe(403);
@@ -473,7 +466,6 @@ describe('Stock transfers (integration)', () => {
     const reversedResponse = await request(server())
       .post(`/api/v1/inventory/transfers/${posted.transfer.id}/reverse`)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', 'reverse-key')
       .send({ createdBy: actor.userId, notes: 'reversal test' });
     expect(reversedResponse.status).toBe(201);

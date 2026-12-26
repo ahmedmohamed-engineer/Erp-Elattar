@@ -93,8 +93,6 @@ describe('Idempotency and concurrency (integration)', () => {
       const firstPromise = request(server)
         .post(PAYMENTS_PATH)
         .set('x-actor-id', actor.userId)
-        .set('x-actor-roles', 'admin')
-        .set('x-actor-roles', 'admin')
         .set('idempotency-key', key)
         .send(body)
         .then((response) => response);
@@ -103,8 +101,6 @@ describe('Idempotency and concurrency (integration)', () => {
       const secondPromise = request(server)
         .post(PAYMENTS_PATH)
         .set('x-actor-id', actor.userId)
-        .set('x-actor-roles', 'admin')
-        .set('x-actor-roles', 'admin')
         .set('idempotency-key', key)
         .send(body)
         .then((response) => response);
@@ -124,8 +120,6 @@ describe('Idempotency and concurrency (integration)', () => {
       const replay = await request(server)
         .post(PAYMENTS_PATH)
         .set('x-actor-id', actor.userId)
-        .set('x-actor-roles', 'admin')
-        .set('x-actor-roles', 'admin')
         .set('idempotency-key', key)
         .send(body);
       expect(replay.status).toBe(201);
@@ -158,7 +152,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const first = await request(server)
       .post(PAYMENTS_PATH)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(paymentBody('25'));
     expect(first.status).toBe(201);
@@ -166,7 +159,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const mismatch = await request(server)
       .post(PAYMENTS_PATH)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(paymentBody('99'));
     expect(mismatch.status).toBe(409);
@@ -189,7 +181,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const first = await request(server)
       .post(path)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send({});
     expect(first.status).toBe(404);
@@ -201,7 +192,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const sameKeyRetry = await request(server)
       .post(path)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send({});
     expect(sameKeyRetry.status).toBe(404);
@@ -238,7 +228,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const fresh = await request(server)
       .post(PAYMENTS_PATH)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(fresh.status).toBe(409);
@@ -254,7 +243,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const reclaimed = await request(server)
       .post(PAYMENTS_PATH)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('idempotency-key', key)
       .send(body);
     expect(reclaimed.status).toBe(201);
@@ -281,7 +269,6 @@ describe('Idempotency and concurrency (integration)', () => {
     const response = await request(server)
       .post(PAYMENTS_PATH)
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .send(paymentBody());
     expect(response.status).toBe(400);
 

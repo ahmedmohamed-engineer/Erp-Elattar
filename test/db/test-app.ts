@@ -35,7 +35,7 @@ function base64UrlJson(value: object): string {
 export function signTestJwt(
   payload: {
     sub: string;
-    roles?: string[] | string;
+    ver?: number;
     exp?: number;
     nbf?: number;
     iss?: string | null;
@@ -48,6 +48,7 @@ export function signTestJwt(
   const body = base64UrlJson({
     iss: process.env.JWT_ISSUER ?? DEFAULT_JWT_ISSUER,
     aud: process.env.JWT_AUDIENCE ?? DEFAULT_JWT_AUDIENCE,
+    ver: 1,
     exp: nowSeconds + 3600,
     ...payload,
   });

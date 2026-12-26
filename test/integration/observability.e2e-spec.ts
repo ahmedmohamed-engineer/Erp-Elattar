@@ -83,11 +83,11 @@ describe('Observability (integration)', () => {
       meta: { requestId: 'ready-req-1' },
     });
 
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'metrics-cashier' });
     await request(server()).get('/api/v1/health/metrics').expect(401);
     await request(server())
       .get('/api/v1/health/metrics')
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier')
+      .set('x-actor-id', cashier.userId)
       .expect(403);
 
     const runner = app.get(PostgresTransactionRunner);
@@ -118,7 +118,6 @@ describe('Observability (integration)', () => {
     const metrics = await request(server())
       .get('/api/v1/health/metrics')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin')
       .set('x-request-id', 'metrics-req-1')
       .expect(200);
     expect(metrics.headers['x-request-id']).toBe('metrics-req-1');
@@ -157,7 +156,7 @@ describe('Observability (integration)', () => {
       .mockImplementation((message: unknown) => captured.push(String(message)));
 
     try {
-      const jwt = signTestJwt({ sub: actor.userId, roles: ['admin'] });
+      const jwt = signTestJwt({ sub: actor.userId });
       const response = await request(server())
         .get('/api/v1/catalog/items/00000000-0000-0000-0000-000000000000')
         .set('authorization', `Bearer ${jwt}`)
@@ -231,17 +230,20 @@ describe('Observability (integration)', () => {
         },
       });
 
+      const cashier = await seedActor(db, {
+        roleCode: 'cashier',
+        username: 'forbidden-metrics-cashier',
+      });
       const forbiddenRole = await request(server())
         .get('/api/v1/health/metrics')
-        .set('x-actor-id', actor.userId)
-        .set('x-actor-roles', 'cashier')
+        .set('x-actor-id', cashier.userId)
         .set('cookie', 'session=forbidden-role-cookie')
         .set('x-request-id', 'guard-403-role-req');
       expect(forbiddenRole.status).toBe(403);
       expect(forbiddenRole.headers['x-request-id']).toBe('guard-403-role-req');
       expect(forbiddenRole.body).toMatchObject({
         statusCode: 403,
-        message: 'Insufficient role for this operation',
+        message: 'Insufficient permission for this operation',
         error: 'Forbidden',
       });
 
@@ -252,17 +254,16 @@ describe('Observability (integration)', () => {
         method: 'GET',
         path: '/api/v1/health/metrics',
         statusCode: 403,
-        actorId: actor.userId,
+        actorId: cashier.userId,
         authSource: 'dev_header',
         errorCode: 'ForbiddenException',
-        reason: 'INSUFFICIENT_ROLE',
+        reason: 'INSUFFICIENT_PERMISSION',
         headers: { cookie: '[REDACTED]', 'x-request-id': 'guard-403-role-req' },
       });
 
       const forbiddenInactive = await request(server())
         .get(itemPath)
         .set('x-actor-id', '00000000-0000-0000-0000-000000000000')
-        .set('x-actor-roles', 'admin')
         .set('authorization', 'Basic inactive-credential-secret')
         .set('x-request-id', 'guard-403-inactive-req');
       expect(forbiddenInactive.status).toBe(403);

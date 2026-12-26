@@ -17,8 +17,4 @@ export class ActorContextService {
   getActorId(): string | undefined {
     return this.storage.getStore()?.actorId;
   }
-
-  hasRole(role: string): boolean {
-    return this.storage.getStore()?.roles.includes(role) ?? false;
-  }
 }

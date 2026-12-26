@@ -427,11 +427,19 @@ describe('Opening balances (integration)', () => {
     const server = app.getHttpServer() as Server;
     const body = openingPayload();
     const key = 'opening-balance-http-key';
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'opening-cashier' });
+    const accountant = await seedActor(db, {
+      roleCode: 'accountant',
+      username: 'opening-accountant',
+    });
+    const warehouse = await seedActor(db, {
+      roleCode: 'warehouse',
+      username: 'opening-warehouse',
+    });
 
     const forbidden = await request(server)
       .post(OPENING_BALANCES_PATH)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier')
+      .set('x-actor-id', cashier.userId)
       .set('idempotency-key', key)
       .send(body);
     expect(forbidden.status).toBe(403);
@@ -439,8 +447,7 @@ describe('Opening balances (integration)', () => {
 
     const created = await request(server)
       .post(OPENING_BALANCES_PATH)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'accountant')
+      .set('x-actor-id', accountant.userId)
       .set('idempotency-key', key)
       .send(body);
     expect(created.status).toBe(201);
@@ -457,8 +464,7 @@ describe('Opening balances (integration)', () => {
 
     const replay = await request(server)
       .post(OPENING_BALANCES_PATH)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'accountant')
+      .set('x-actor-id', accountant.userId)
       .set('idempotency-key', key)
       .send(body);
     expect(replay.status).toBe(201);
@@ -468,16 +474,14 @@ describe('Opening balances (integration)', () => {
     const id = createdBody.data.openingBalance.id;
     const reverseForbidden = await request(server)
       .post(`${OPENING_BALANCES_PATH}/${id}/reverse`)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'accountant')
+      .set('x-actor-id', accountant.userId)
       .set('idempotency-key', 'opening-balance-reverse-key')
       .send({});
     expect(reverseForbidden.status).toBe(403);
 
     const fetched = await request(server)
       .get(`${OPENING_BALANCES_PATH}/${id}`)
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'warehouse');
+      .set('x-actor-id', warehouse.userId);
     expect(fetched.status).toBe(200);
     const fetchedBody = fetched.body as { data: OpeningBalanceWithLines };
     expect(fetchedBody.data).toEqual(createdBody.data);

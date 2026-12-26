@@ -26,8 +26,7 @@ export type StockRefType =
   | 'STOCK_ADJUSTMENT'
   | 'OPENING_BALANCE';
 
-export type InboundMovementType =
-  'OPENING_BALANCE' | 'PURCHASE_IN' | 'SALES_RETURN_IN' | 'TRANSFER_IN' | 'REPACK_IN';
+export type InboundMovementType = 'PURCHASE_IN' | 'SALES_RETURN_IN' | 'TRANSFER_IN' | 'REPACK_IN';
 
 export type OutboundMovementType =
   'PURCHASE_RETURN_OUT' | 'SALES_OUT' | 'TRANSFER_OUT' | 'REPACK_OUT' | 'REPACK_WASTE';

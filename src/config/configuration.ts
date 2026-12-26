@@ -18,6 +18,7 @@ export interface AuthConfig {
   jwtSecret: string | null;
   jwtIssuer: string;
   jwtAudience: string;
+  jwtTtlSeconds: number;
 }
 
 export interface AppConfiguration {
@@ -52,6 +53,7 @@ export default function configuration(): AppConfiguration {
       jwtSecret: process.env.JWT_SECRET ?? null,
       jwtIssuer: process.env.JWT_ISSUER ?? 'atara-erp',
       jwtAudience: process.env.JWT_AUDIENCE ?? 'atara-erp-api',
+      jwtTtlSeconds: Number(process.env.JWT_TTL_SECONDS ?? 28800),
     },
   };
 }

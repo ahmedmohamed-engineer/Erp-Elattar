@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 
 export interface VerifiedActor {
   actorId: string;
-  roles: readonly string[];
+  tokenVersion: number;
 }
 
 export interface JwtVerificationOptions {
@@ -27,16 +27,6 @@ function decodeSegment(segment: string): unknown {
   } catch {
     return null;
   }
-}
-
-function extractRoles(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.filter((role): role is string => typeof role === 'string');
-  }
-  if (typeof value === 'string') {
-    return value.split(/[\s,]+/).filter((role) => role !== '');
-  }
-  return [];
 }
 
 function extractAudiences(value: unknown): string[] {
@@ -97,7 +87,7 @@ export function verifyHs256Token(
   }
   const claims = payload as {
     sub?: unknown;
-    roles?: unknown;
+    ver?: unknown;
     exp?: unknown;
     nbf?: unknown;
     iss?: unknown;
@@ -105,6 +95,9 @@ export function verifyHs256Token(
   };
 
   if (typeof claims.sub !== 'string' || claims.sub.trim() === '') {
+    return null;
+  }
+  if (typeof claims.ver !== 'number' || !Number.isInteger(claims.ver) || claims.ver < 1) {
     return null;
   }
   if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) || nowSeconds >= claims.exp) {
@@ -120,7 +113,7 @@ export function verifyHs256Token(
     return null;
   }
 
-  return { actorId: claims.sub, roles: extractRoles(claims.roles) };
+  return { actorId: claims.sub, tokenVersion: claims.ver };
 }
 
 @Injectable()

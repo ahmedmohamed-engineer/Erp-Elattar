@@ -183,8 +183,7 @@ describe('Reconciliation (integration)', () => {
 
     const response = await request(app.getHttpServer() as Server)
       .get('/api/v1/reconciliation')
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'admin');
+      .set('x-actor-id', actor.userId);
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
       success: true,

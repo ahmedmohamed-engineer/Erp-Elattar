@@ -5,7 +5,8 @@ import { Controller, Get } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
 import request from 'supertest';
 import { ApiResponseFactory, type ApiResponse } from '../../src/common/http/api-response';
-import { Roles } from '../../src/common/auth/auth.decorators';
+import { RequirePermission } from '../../src/common/auth/auth.decorators';
+import { PERMISSIONS } from '../../src/common/auth/permissions';
 import { DatabaseService } from '../../src/database/database.service';
 import type {
   CategoryRecord,
@@ -68,7 +69,7 @@ function apiData<T>(response: { body: unknown }): T {
 @Controller('integration-probe')
 class IntegrationProbeController {
   @Get('admin')
-  @Roles('admin')
+  @RequirePermission(PERMISSIONS.AUTH_USERS_MANAGE)
   admin(): ApiResponse<{ ok: boolean }> {
     return ApiResponseFactory.success({ ok: true });
   }
@@ -123,16 +124,15 @@ describe('HTTP flows (integration)', () => {
       .set('authorization', 'Bearer not-a-valid-token');
     expect(invalidJwt.status).toBe(401);
 
+    const cashier = await seedActor(db, { roleCode: 'cashier', username: 'flow-cashier' });
     const wrongRoleDev = await request(server())
       .get('/api/v1/integration-probe/admin')
-      .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier');
+      .set('x-actor-id', cashier.userId);
     expect(wrongRoleDev.status).toBe(403);
 
     const adminDev = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('x-actor-id', actor.userId)
-      .set('x-actor-roles', 'cashier,admin')
       .expect(200);
     expect(adminDev.body).toMatchObject({
       success: true,
@@ -140,14 +140,14 @@ describe('HTTP flows (integration)', () => {
       error: null,
     });
 
-    const jwt = signTestJwt({ sub: actor.userId, roles: ['admin'] });
+    const jwt = signTestJwt({ sub: actor.userId });
     const adminJwt = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${jwt}`)
       .expect(200);
     expect(adminJwt.body).toMatchObject({ success: true, data: { ok: true } });
 
-    const cashierJwt = signTestJwt({ sub: actor.userId, roles: 'cashier' });
+    const cashierJwt = signTestJwt({ sub: cashier.userId });
     const forbiddenJwt = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${cashierJwt}`);
@@ -157,7 +157,6 @@ describe('HTTP flows (integration)', () => {
   it('rejects expired, missing-claim, wrong-issuer, wrong-audience, and inactive-user tokens', async () => {
     const expired = signTestJwt({
       sub: actor.userId,
-      roles: ['admin'],
       exp: Math.floor(Date.now() / 1000) - 1,
     });
     const expiredResponse = await request(server())
@@ -165,13 +164,13 @@ describe('HTTP flows (integration)', () => {
       .set('authorization', `Bearer ${expired}`);
     expect(expiredResponse.status).toBe(401);
 
-    const missingExp = signTestJwt({ sub: actor.userId, roles: ['admin'], exp: undefined });
+    const missingExp = signTestJwt({ sub: actor.userId, exp: undefined });
     const missingExpResponse = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${missingExp}`);
     expect(missingExpResponse.status).toBe(401);
 
-    const wrongIssuer = signTestJwt({ sub: actor.userId, roles: ['admin'], iss: 'other-issuer' });
+    const wrongIssuer = signTestJwt({ sub: actor.userId, iss: 'other-issuer' });
     const wrongIssuerResponse = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${wrongIssuer}`);
@@ -179,7 +178,6 @@ describe('HTTP flows (integration)', () => {
 
     const wrongAudience = signTestJwt({
       sub: actor.userId,
-      roles: ['admin'],
       aud: 'other-audience',
     });
     const wrongAudienceResponse = await request(server())
@@ -188,11 +186,11 @@ describe('HTTP flows (integration)', () => {
     expect(wrongAudienceResponse.status).toBe(401);
 
     const inactive = await seedActor(db, {
-      roleCode: 'inactive',
+      roleCode: 'admin',
       username: 'inactive-admin',
       isActive: false,
     });
-    const inactiveJwt = signTestJwt({ sub: inactive.userId, roles: ['admin'] });
+    const inactiveJwt = signTestJwt({ sub: inactive.userId });
     const inactiveResponse = await request(server())
       .get('/api/v1/integration-probe/admin')
       .set('authorization', `Bearer ${inactiveJwt}`);
@@ -200,7 +198,7 @@ describe('HTTP flows (integration)', () => {
 
     const inactiveWrite = await request(server())
       .post('/api/v1/catalog/categories')
-      .set({ 'x-actor-id': inactive.userId, 'x-actor-roles': 'admin' })
+      .set({ 'x-actor-id': inactive.userId })
       .send({ code: 'INACTIVE-CAT', nameAr: 'Inactive Category' });
     expect(inactiveWrite.status).toBe(403);
 
@@ -211,9 +209,9 @@ describe('HTTP flows (integration)', () => {
   });
 
   it('forbids unauthorized posting, stock adjustment, and movement reversal', async () => {
-    const adminAuth = { 'x-actor-id': actor.userId, 'x-actor-roles': 'admin' };
+    const adminAuth = { 'x-actor-id': actor.userId };
     const cashier = await seedActor(db, { roleCode: 'cashier', username: 'authz-cashier' });
-    const cashierAuth = { 'x-actor-id': cashier.userId, 'x-actor-roles': 'cashier' };
+    const cashierAuth = { 'x-actor-id': cashier.userId };
 
     const categoryId = await seedCategory(db, { code: 'AUTHZ-CAT' });
     const uomId = await seedUom(db, { code: 'AUTHZ-UOM' });
@@ -335,7 +333,7 @@ describe('HTTP flows (integration)', () => {
   });
 
   it('maps domain errors to the standard error envelope with correct statuses', async () => {
-    const auth = { 'x-actor-id': actor.userId, 'x-actor-roles': 'admin' };
+    const auth = { 'x-actor-id': actor.userId };
     const missingItemId = randomUUID();
 
     const notFound = await request(server())
@@ -403,7 +401,7 @@ describe('HTTP flows (integration)', () => {
   });
 
   it('runs the catalog, purchasing, sales, and treasury flow over HTTP', async () => {
-    const auth = { 'x-actor-id': actor.userId, 'x-actor-roles': 'admin' };
+    const auth = { 'x-actor-id': actor.userId };
     const impostor = await seedActor(db, { roleCode: 'cashier', username: 'impostor' });
 
     const category = await request(server())

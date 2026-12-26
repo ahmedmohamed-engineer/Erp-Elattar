@@ -31,7 +31,7 @@ function createRequest(headers: Record<string, string>): Request {
 }
 
 describe('ActorContextMiddleware', () => {
-  it('binds a dev-header actor outside production', () => {
+  it('binds a dev-header actor outside production without trusting role headers', () => {
     const { middleware, run, next } = createMiddleware({ nodeEnv: 'development' });
 
     middleware.use(
@@ -43,9 +43,10 @@ describe('ActorContextMiddleware', () => {
     const context = run.mock.calls[0]?.[0];
     expect(context).toMatchObject({
       actorId: 'user-1',
-      roles: ['admin', 'cashier'],
+      tokenVersion: 1,
       authSource: 'dev_header',
     });
+    expect(context).not.toHaveProperty('roles');
     expect(context?.requestId).toEqual(expect.any(String));
     expect(next).toHaveBeenCalled();
   });
@@ -59,10 +60,10 @@ describe('ActorContextMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it('binds a verified JWT actor', () => {
+  it('binds a verified JWT actor and token version', () => {
     const { middleware, run, verify, next } = createMiddleware({
       nodeEnv: 'production',
-      verifiedActor: { actorId: 'user-2', roles: ['manager'] },
+      verifiedActor: { actorId: 'user-2', tokenVersion: 4 },
     });
 
     middleware.use(
@@ -75,7 +76,7 @@ describe('ActorContextMiddleware', () => {
     const context = run.mock.calls[0]?.[0];
     expect(context).toMatchObject({
       actorId: 'user-2',
-      roles: ['manager'],
+      tokenVersion: 4,
       authSource: 'jwt',
       requestId: 'req-9',
     });

@@ -53,7 +53,6 @@ const QUANTITY_SCALE = 6;
 const COST_SCALE = 6;
 
 const INBOUND_REF_TYPE: Record<InboundMovementType, StockRefType> = {
-  OPENING_BALANCE: 'OPENING_BALANCE',
   PURCHASE_IN: 'PURCHASE_INVOICE',
   SALES_RETURN_IN: 'SALES_RETURN',
   TRANSFER_IN: 'STOCK_TRANSFER',
@@ -77,11 +76,7 @@ const BATCH_ISSUE_REF_TYPE: Record<BatchIssueMovementType, StockRefType> = {
 
 type CatalogItem = Awaited<ReturnType<CatalogService['getItem']>>;
 
-const REVERSIBLE_MOVEMENT_TYPES: readonly StockMovementType[] = [
-  'OPENING_BALANCE',
-  'ADJUSTMENT_IN',
-  'ADJUSTMENT_OUT',
-];
+const REVERSIBLE_MOVEMENT_TYPES: readonly StockMovementType[] = ['ADJUSTMENT_IN', 'ADJUSTMENT_OUT'];
 
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
@@ -154,8 +149,14 @@ export class InventoryService {
 
       const baseQty = await this.toBaseQuantity(dto.itemId, dto.quantity, dto.uomId, tx.client);
       const unitCost = normalizeNonNegative(dto.unitCost, 'Unit cost', COST_SCALE);
+      if (!Object.prototype.hasOwnProperty.call(INBOUND_REF_TYPE, dto.movementType)) {
+        throw new DomainValidationException('Unsupported inbound movement type', {
+          field: 'movementType',
+          value: dto.movementType,
+        });
+      }
       const refType = INBOUND_REF_TYPE[dto.movementType];
-      this.assertReference(dto.movementType, refType, dto.refId);
+      this.assertReference(refType, dto.refId);
       this.assertDates(dto.productionDate, dto.expiryDate);
 
       const batch = await this.inventoryRepository.insertBatch(
@@ -179,7 +180,7 @@ export class InventoryService {
           batchId: batch.id,
           movementType: dto.movementType,
           refType,
-          refId: dto.refId ?? null,
+          refId: dto.refId,
           qtyChange: baseQty,
           costSnapshot: unitCost,
           balanceAfter: baseQty,
@@ -633,20 +634,10 @@ export class InventoryService {
       }
       if (!REVERSIBLE_MOVEMENT_TYPES.includes(original.movementType)) {
         throw new DomainValidationException(
-          'Only opening-balance and manual adjustment movements can be reversed directly',
+          'Only manual adjustment movements can be reversed directly',
           { movementId, movementType: original.movementType },
         );
       }
-      if (
-        original.movementType === 'OPENING_BALANCE' &&
-        (original.refId !== null || original.sourceLineId !== null)
-      ) {
-        throw new DomainValidationException(
-          'Document-backed opening balance movements must be reversed through the opening balance document',
-          { movementId, refId: original.refId, sourceLineId: original.sourceLineId },
-        );
-      }
-
       const existingReversalId = await this.inventoryRepository.findReversalMovementId(
         original.id,
         tx.client,
@@ -1237,26 +1228,11 @@ export class InventoryService {
     }
   }
 
-  private assertReference(
-    movementType: InboundMovementType,
-    refType: StockRefType,
-    refId: string | undefined,
-  ): void {
-    if (movementType === 'OPENING_BALANCE') {
-      if (refId !== undefined) {
-        throw new DomainValidationException(
-          'Opening balance movements must not reference a document',
-          { movementType, refId },
-        );
-      }
-      return;
-    }
-
-    if (refId === undefined) {
-      throw new DomainValidationException(
-        `Movement ${movementType} requires a ${refType} reference`,
-        { movementType, refType },
-      );
+  private assertReference(refType: StockRefType, refId: string | null | undefined): void {
+    if (refId === null || refId === undefined || refId.trim() === '') {
+      throw new DomainValidationException(`Movement requires a ${refType} reference`, {
+        refType,
+      });
     }
   }
 

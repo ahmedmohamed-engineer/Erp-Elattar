@@ -8,11 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { Roles } from '../../../common/auth/auth.decorators';
-import {
-  OPENING_BALANCE_POST_ROLES,
-  OPENING_BALANCE_REVERSE_ROLES,
-} from '../../../common/auth/role-policies';
+import { RequirePermission } from '../../../common/auth/auth.decorators';
+import { PERMISSIONS } from '../../../common/auth/permissions';
 import { ApiResponseFactory, type ApiResponse } from '../../../common/http/api-response';
 import { IdempotencyGuard } from '../../../common/idempotency/idempotency.guard';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -29,7 +26,7 @@ export class OpeningBalancesController {
 
   @Post()
   @UseGuards(IdempotencyGuard)
-  @Roles(...OPENING_BALANCE_POST_ROLES)
+  @RequirePermission(PERMISSIONS.OPENING_BALANCE_POST)
   @Idempotent()
   async createOpeningBalance(
     @Body() dto: CreateOpeningBalanceDto,
@@ -48,7 +45,7 @@ export class OpeningBalancesController {
 
   @Post(':openingBalanceId/reverse')
   @UseGuards(IdempotencyGuard)
-  @Roles(...OPENING_BALANCE_REVERSE_ROLES)
+  @RequirePermission(PERMISSIONS.OPENING_BALANCE_REVERSE)
   @Idempotent()
   async reverseOpeningBalance(
     @Param('openingBalanceId', new ParseUUIDPipe()) openingBalanceId: string,
