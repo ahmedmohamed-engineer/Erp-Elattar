@@ -24,7 +24,7 @@ feat/* ──PR──▶ dev ──release PR──▶ main ──tag vX.Y.Z─�
    ```
 2. Commit in small, focused commits using Conventional Commits (enforced by hooks locally).
 3. Push and open a pull request **targeting `dev`**. PR title must also follow Conventional Commits.
-4. CI must be green (`format:check`, `lint`, `typecheck`, unit tests, e2e tests, build). Address review comments.
+4. CI must be green (`format:check`, `lint`, `typecheck`, unit tests, e2e tests, integration tests, build). Address review comments.
 5. Squash-merge into `dev` (recommended) and delete the feature branch.
 
 ### Promoting `dev` to `main` (release workflow)
@@ -92,6 +92,17 @@ docker compose -f .devcontainer/docker-compose.yml up -d --build
 
 On first container creation, `pnpm install` runs automatically if `package.json` exists. When `package.json` or the lockfile changes, run `pnpm install --frozen-lockfile` (or `pnpm install` to update the lockfile).
 
+### Local Database Bootstrap
+
+The database container starts with the administrative role `atara_user`. The API runs as the least-privilege `atara_app` role and migrations run as the object-owning `atara_migrator` role. After the first database start, or whenever role configuration changes, run inside the Dev Container:
+
+```bash
+pnpm db:provision
+pnpm db:migrate
+```
+
+`pnpm db:provision` must be run with the administrative credentials configured in your local `.env` (see `.env.example`). Never run the API as the administrative role, and never commit real credentials. See [README.md](./README.md#database-roles-and-migrations) for role responsibilities and deployment order.
+
 ### Quality gates and Git hooks
 
 Husky hooks are installed by the `prepare` script when dependencies are installed:
@@ -105,14 +116,18 @@ Do not bypass hooks with `--no-verify`. Fix the underlying issue instead.
 
 | Command                       | Purpose                                    |
 | ----------------------------- | ------------------------------------------ |
-| `pnpm format`                 | Format TypeScript files with Prettier.     |
-| `pnpm format:check`           | Fail if files are not formatted (CI gate). |
-| `pnpm lint` / `pnpm lint:fix` | ESLint check / auto-fix.                   |
-| `pnpm typecheck`              | Strict TypeScript check without emit.      |
-| `pnpm test`                   | Unit tests (Jest).                         |
-| `pnpm test:e2e`               | E2E tests (Jest + Supertest).              |
-| `pnpm build`                  | NestJS production build.                   |
-| `pnpm start:dev`              | Start API with watch mode on port `3000`.  |
+| `pnpm format`                    | Format TypeScript files with Prettier.             |
+| `pnpm format:check`              | Fail if files are not formatted (CI gate).         |
+| `pnpm lint` / `pnpm lint:fix`    | ESLint check / auto-fix.                           |
+| `pnpm typecheck`                 | Strict TypeScript check without emit.              |
+| `pnpm test`                      | Unit tests (Jest).                                 |
+| `pnpm test:e2e`                  | E2E tests (Jest + Supertest).                      |
+| `pnpm test:integration`          | Database integration tests (requires test DB).     |
+| `pnpm db:provision`              | Provision/update database roles and privileges.    |
+| `pnpm db:migrate`                | Apply migrations (`-- down`, `--steps=N`, etc.).   |
+| `pnpm db:status`                 | Show migration status and checksum state.          |
+| `pnpm build`                     | NestJS production build.                           |
+| `pnpm start:dev`                 | Start API with watch mode on port `3000`.          |
 
 ## Pull Request Rules
 
@@ -123,7 +138,7 @@ Do not bypass hooks with `--no-verify`. Fix the underlying issue instead.
 - Update `.env.example` and documentation when configuration or contracts change.
 - Never commit secrets, credentials, or local `.env` files.
 - CI (`Quality Gate`) must pass before merge; reviewers must verify the architectural guardrails in [`docs/architecture/ARCHITECTURE.md`](./docs/architecture/ARCHITECTURE.md).
-- Database schema changes must include a migration and be reviewed for decimal/UoM/ledger compatibility.
+- Database schema changes must include a migration and be reviewed for decimal/UoM/ledger compatibility. New migrations are forward-only by default; any down migration must be explicitly planned and tested. Keep runtime code on the least-privilege database role and never grant runtime DDL or ownership.
 
 ## Engineering Guardrails
 

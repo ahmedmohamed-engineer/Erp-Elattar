@@ -39,11 +39,24 @@ jobs:
       API_PREFIX: api/v1
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
-      DATABASE_USER: atara_user
-      DATABASE_PASSWORD: atara_pass
+      DATABASE_USER: atara_app
+      DATABASE_PASSWORD: atara_app_pass
       DATABASE_NAME: atara_erp
       DATABASE_POOL_MAX: 10
       DATABASE_SSL: 'false'
+      MIGRATION_DATABASE_USER: atara_migrator
+      MIGRATION_DATABASE_PASSWORD: atara_migrator_pass
+      DATABASE_ADMIN_USER: atara_user
+      DATABASE_ADMIN_PASSWORD: atara_pass
+      TEST_DATABASE_HOST: localhost
+      TEST_DATABASE_PORT: 5432
+      TEST_DATABASE_USER: atara_app
+      TEST_DATABASE_PASSWORD: atara_app_pass
+      TEST_DATABASE_NAME: atara_erp_test
+      TEST_MIGRATION_DATABASE_USER: atara_migrator
+      TEST_MIGRATION_DATABASE_PASSWORD: atara_migrator_pass
+      TEST_DATABASE_ADMIN_USER: atara_user
+      TEST_DATABASE_ADMIN_PASSWORD: atara_pass
       DEFAULT_CURRENCY: EGP
       DECIMAL_PRECISION: 18
       DECIMAL_SCALE: 6
@@ -77,6 +90,9 @@ jobs:
       - name: Unit tests
         run: pnpm test -- --runInBand
 
+      - name: Provision database roles
+        run: pnpm db:provision
+
       - name: Apply database migrations
         run: pnpm db:migrate
 
@@ -85,7 +101,41 @@ jobs:
 
       - name: Create integration test database
         run: |
-          node -e "const { Client } = require('pg'); (async () => { const client = new Client({ host: process.env.DATABASE_HOST, port: Number(process.env.DATABASE_PORT), user: process.env.DATABASE_USER, password: process.env.DATABASE_PASSWORD, database: 'postgres' }); await client.connect(); const existing = await client.query(\"SELECT 1 FROM pg_database WHERE datname = 'atara_erp_test'\"); if (existing.rowCount === 0) { await client.query('CREATE DATABASE atara_erp_test'); } await client.end(); })().catch((error) => { console.error(error); process.exit(1); });"
+          node <<'NODE'
+          const { Client } = require('pg');
+
+          (async () => {
+            const admin = new Client({
+              host: process.env.DATABASE_HOST,
+              port: Number(process.env.DATABASE_PORT),
+              user: process.env.DATABASE_ADMIN_USER,
+              password: process.env.DATABASE_ADMIN_PASSWORD,
+              database: 'postgres',
+            });
+            await admin.connect();
+            try {
+              const existing = await admin.query(
+                'SELECT 1 FROM pg_database WHERE datname = $1',
+                ['atara_erp_test'],
+              );
+              if (existing.rowCount === 0) {
+                await admin.query(
+                  `CREATE DATABASE atara_erp_test OWNER ${process.env.MIGRATION_DATABASE_USER}`,
+                );
+              }
+            } finally {
+              await admin.end();
+            }
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+
+      - name: Provision integration test database roles
+        env:
+          DATABASE_NAME: atara_erp_test
+        run: pnpm db:provision
 
       - name: Integration tests
         run: pnpm test:integration

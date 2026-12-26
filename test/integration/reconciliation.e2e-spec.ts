@@ -195,7 +195,7 @@ describe('Reconciliation (integration)', () => {
   it('detects drift in every invariant and fails the strict assertion with a domain error', async () => {
     const scenario = await seedCleanScenario();
 
-    await db.withClient(async (client) => {
+    await db.withAdminClient(async (client) => {
       await client.query('BEGIN');
       try {
         await client.query('SET LOCAL session_replication_role = replica');
