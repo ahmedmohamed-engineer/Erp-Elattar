@@ -22,6 +22,40 @@ export interface NewCategory {
   nameEn: string | null;
 }
 
+export interface CategoryChanges {
+  parentId?: string | null;
+  code?: string;
+  nameAr?: string;
+  nameEn?: string | null;
+  isActive?: boolean;
+}
+
+export interface ListCategoriesFilter {
+  parentId?: string;
+  code?: string;
+  isActive?: boolean;
+  search?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface CategoryPage {
+  items: CategoryRecord[];
+  total: number;
+}
+
+export interface CategoryConflictFilter {
+  code?: string;
+  nameAr?: string;
+  nameEn?: string | null;
+  excludeId?: string;
+}
+
+export interface CategoryConflict {
+  field: 'code' | 'nameAr' | 'nameEn';
+  value: string;
+}
+
 export interface NewUom {
   code: string;
   nameAr: string;
@@ -215,6 +249,215 @@ export class CatalogRepository {
     );
     const row = result.rows[0];
     return row === undefined ? null : mapCategory(row);
+  }
+
+  async lockCategoryForUpdate(id: string, client?: PoolClient): Promise<CategoryRecord | null> {
+    const result = await this.runQuery<CategoryRow>(
+      `SELECT id, parent_id, code, name_ar, name_en, is_active, created_at, updated_at
+         FROM categories
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+      client,
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapCategory(row);
+  }
+
+  async listCategories(filter: ListCategoriesFilter, client?: PoolClient): Promise<CategoryPage> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (filter.parentId !== undefined) {
+      values.push(filter.parentId);
+      conditions.push(`parent_id = $${values.length}`);
+    }
+    if (filter.code !== undefined) {
+      values.push(filter.code);
+      conditions.push(`code = $${values.length}`);
+    }
+    if (filter.isActive !== undefined) {
+      values.push(filter.isActive);
+      conditions.push(`is_active = $${values.length}`);
+    }
+    if (filter.search !== undefined && filter.search.trim() !== '') {
+      const escaped = filter.search.trim().replace(/[\\%_]/g, '\\$&');
+      values.push(`%${escaped}%`);
+      conditions.push(
+        `(code ILIKE $${values.length} ESCAPE '\\' OR name_ar ILIKE $${values.length} ESCAPE '\\' OR COALESCE(name_en, '') ILIKE $${values.length} ESCAPE '\\')`,
+      );
+    }
+
+    const whereClause = conditions.length === 0 ? '' : `WHERE ${conditions.join(' AND ')}`;
+    const countResult = await this.runQuery<CountRow>(
+      `SELECT count(*)::int AS total FROM categories ${whereClause}`,
+      values,
+      client,
+    );
+    const total = countResult.rows[0]?.total ?? 0;
+
+    const listValues = [...values, filter.limit, filter.offset];
+    const limitParam = values.length + 1;
+    const offsetParam = values.length + 2;
+    const result = await this.runQuery<CategoryRow>(
+      `SELECT id, parent_id, code, name_ar, name_en, is_active, created_at, updated_at
+         FROM categories
+         ${whereClause}
+        ORDER BY code, id
+        LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      listValues,
+      client,
+    );
+
+    return {
+      items: result.rows.map(mapCategory),
+      total,
+    };
+  }
+
+  async findCategoryConflict(
+    filter: CategoryConflictFilter,
+    client?: PoolClient,
+  ): Promise<CategoryConflict | null> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (filter.code !== undefined) {
+      values.push(filter.code);
+      conditions.push(`code = $${values.length}`);
+    }
+    if (filter.nameAr !== undefined) {
+      values.push(filter.nameAr);
+      conditions.push(`lower(btrim(name_ar)) = lower(btrim($${values.length}))`);
+    }
+    if (filter.nameEn !== undefined && filter.nameEn !== null) {
+      values.push(filter.nameEn);
+      conditions.push(
+        `name_en IS NOT NULL AND lower(btrim(name_en)) = lower(btrim($${values.length}))`,
+      );
+    }
+    if (conditions.length === 0) {
+      return null;
+    }
+
+    const excludeClause = filter.excludeId === undefined ? '' : `AND id <> $${values.length + 1}`;
+    if (filter.excludeId !== undefined) {
+      values.push(filter.excludeId);
+    }
+    const result = await this.runQuery<CategoryRow>(
+      `SELECT id, parent_id, code, name_ar, name_en, is_active, created_at, updated_at
+         FROM categories
+        WHERE (${conditions.join(' OR ')}) ${excludeClause}
+        ORDER BY created_at, id`,
+      values,
+      client,
+    );
+
+    const rows = result.rows;
+    if (filter.code !== undefined) {
+      const row = rows.find((candidate) => candidate.code === filter.code);
+      if (row !== undefined) {
+        return { field: 'code', value: filter.code };
+      }
+    }
+    if (filter.nameAr !== undefined) {
+      const normalized = filter.nameAr.toLowerCase();
+      const row = rows.find((candidate) => candidate.name_ar.trim().toLowerCase() === normalized);
+      if (row !== undefined) {
+        return { field: 'nameAr', value: filter.nameAr };
+      }
+    }
+    if (filter.nameEn !== undefined && filter.nameEn !== null) {
+      const normalized = filter.nameEn.toLowerCase();
+      const row = rows.find(
+        (candidate) =>
+          candidate.name_en !== null && candidate.name_en.trim().toLowerCase() === normalized,
+      );
+      if (row !== undefined) {
+        return { field: 'nameEn', value: filter.nameEn };
+      }
+    }
+    return null;
+  }
+
+  async wouldCreateCategoryCycle(
+    categoryId: string,
+    parentId: string,
+    client?: PoolClient,
+  ): Promise<boolean> {
+    const result = await this.runQuery<ExistsRow>(
+      `WITH RECURSIVE descendants AS (
+         SELECT id FROM categories WHERE parent_id = $1
+         UNION
+         SELECT c.id
+           FROM categories c
+           JOIN descendants d ON c.parent_id = d.id
+       )
+       SELECT EXISTS (SELECT 1 FROM descendants WHERE id = $2) AS exists`,
+      [categoryId, parentId],
+      client,
+    );
+    return result.rows[0]?.exists ?? false;
+  }
+
+  async updateCategory(
+    id: string,
+    changes: CategoryChanges,
+    client?: PoolClient,
+  ): Promise<CategoryRecord> {
+    const assignments: string[] = [];
+    const values: unknown[] = [];
+
+    if (changes.parentId !== undefined) {
+      values.push(changes.parentId);
+      assignments.push(`parent_id = $${values.length}`);
+    }
+    if (changes.code !== undefined) {
+      values.push(changes.code);
+      assignments.push(`code = $${values.length}`);
+    }
+    if (changes.nameAr !== undefined) {
+      values.push(changes.nameAr);
+      assignments.push(`name_ar = $${values.length}`);
+    }
+    if (changes.nameEn !== undefined) {
+      values.push(changes.nameEn);
+      assignments.push(`name_en = $${values.length}`);
+    }
+    if (changes.isActive !== undefined) {
+      values.push(changes.isActive);
+      assignments.push(`is_active = $${values.length}`);
+    }
+
+    if (assignments.length === 0) {
+      throw new DomainValidationException('At least one field must be provided for update');
+    }
+
+    values.push(id);
+    const idParam = values.length;
+
+    try {
+      const result = await this.runQuery<CategoryRow>(
+        `UPDATE categories
+            SET ${assignments.join(', ')}, updated_at = now()
+          WHERE id = $${idParam}
+          RETURNING id, parent_id, code, name_ar, name_en, is_active, created_at, updated_at`,
+        values,
+        client,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('categories UPDATE returned no row');
+      }
+      return mapCategory(row);
+    } catch (error: unknown) {
+      this.rethrowMapped(
+        error,
+        'Category',
+        changes.code === undefined ? undefined : 'code',
+        changes.code ?? '',
+      );
+    }
   }
 
   async findUomById(id: string, client?: PoolClient): Promise<UomRecord | null> {
@@ -520,13 +763,13 @@ export class CatalogRepository {
       : client.query<T>(text, [...values]);
   }
 
-  private rethrowMapped(error: unknown, resource: string, field: string, value: string): never {
+  private rethrowMapped(error: unknown, resource: string, field?: string, value = ''): never {
     if (isPostgresError(error)) {
       switch (error.code) {
         case '23505':
           throw new DuplicateResourceException(
             resource,
-            field,
+            field ?? 'code',
             value === '' ? (error.detail ?? 'duplicate value') : value,
           );
         case '23503':

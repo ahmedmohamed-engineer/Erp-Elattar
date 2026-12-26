@@ -353,6 +353,7 @@ describe('HTTP flows (integration)', () => {
     const created = await request(server())
       .post('/api/v1/catalog/categories')
       .set(auth)
+      .set('idempotency-key', 'flow-dup-category-1')
       .send({ code: 'DUP-CAT', nameAr: 'Duplicate Category' })
       .expect(201);
     expect(created.body).toMatchObject({
@@ -364,6 +365,7 @@ describe('HTTP flows (integration)', () => {
     const duplicate = await request(server())
       .post('/api/v1/catalog/categories')
       .set(auth)
+      .set('idempotency-key', 'flow-dup-category-2')
       .send({ code: 'DUP-CAT', nameAr: 'Duplicate Category' });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body).toMatchObject({
@@ -407,6 +409,7 @@ describe('HTTP flows (integration)', () => {
     const category = await request(server())
       .post('/api/v1/catalog/categories')
       .set(auth)
+      .set('idempotency-key', 'http-flow-category-create')
       .send({ code: 'FLOW-CAT', nameAr: 'Flow Category' })
       .expect(201);
     const categoryId = apiData<CategoryRecord>(category).id;

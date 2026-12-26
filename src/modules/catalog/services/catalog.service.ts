@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { DecimalMath } from '../../../common/decimal.math';
 import {
   DomainValidationException,
+  DuplicateResourceException,
   EntityNotFoundException,
   InvalidQuantityException,
   UomConversionException,
@@ -18,9 +19,16 @@ import type { CreateCategoryDto } from '../dto/create-category.dto';
 import type { CreateItemUomDto } from '../dto/create-item-uom.dto';
 import type { CreateItemDto } from '../dto/create-item.dto';
 import type { CreateUomDto } from '../dto/create-uom.dto';
+import type { ListCategoriesQueryDto } from '../dto/list-categories-query.dto';
 import type { ListItemsQueryDto } from '../dto/list-items-query.dto';
+import type { UpdateCategoryDto } from '../dto/update-category.dto';
 import type { UpdateItemDto } from '../dto/update-item.dto';
-import type { ItemChanges, ItemPage } from '../repositories/catalog.repository';
+import type {
+  CategoryChanges,
+  CategoryPage,
+  ItemChanges,
+  ItemPage,
+} from '../repositories/catalog.repository';
 import { CatalogRepository } from '../repositories/catalog.repository';
 
 const QUANTITY_SCALE = 6;
@@ -31,6 +39,22 @@ const MAX_PAGE_SIZE = 100;
 
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase();
+}
+
+function normalizeCategoryCode(value: string): string {
+  const normalized = normalizeCode(value);
+  if (normalized === '') {
+    throw new DomainValidationException('Category code must not be blank');
+  }
+  return normalized;
+}
+
+function normalizeCategoryName(value: string, field: string): string {
+  const normalized = value.trim();
+  if (normalized === '') {
+    throw new DomainValidationException(`Category ${field} must not be blank`);
+  }
+  return normalized;
 }
 
 function normalizeOptionalText(value: string | null | undefined): string | null {
@@ -96,12 +120,57 @@ export interface ListItemsResult extends ItemPage {
   pageSize: number;
 }
 
+export interface ListCategoriesResult extends CategoryPage {
+  page: number;
+  pageSize: number;
+}
+
 @Injectable()
 export class CatalogService {
   constructor(
     private readonly catalogRepository: CatalogRepository,
     @Inject(TRANSACTION_RUNNER) private readonly transactionRunner: TransactionRunner,
   ) {}
+
+  async listCategories(query: ListCategoriesQueryDto = {}): Promise<ListCategoriesResult> {
+    const pageSize = query.limit ?? query.pageSize ?? DEFAULT_PAGE_SIZE;
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+      throw new DomainValidationException('Pagination limit must be between 1 and 100', {
+        limit: pageSize,
+      });
+    }
+
+    const page = query.page ?? 1;
+    if (!Number.isInteger(page) || page < 1) {
+      throw new DomainValidationException('Pagination page must be a positive integer', { page });
+    }
+
+    const offset = query.offset ?? (page - 1) * pageSize;
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new DomainValidationException('Pagination offset must be a non-negative integer', {
+        offset,
+      });
+    }
+
+    const effectivePage = query.offset === undefined ? page : Math.floor(offset / pageSize) + 1;
+    const search = normalizeOptionalText(query.search) ?? undefined;
+    const code = query.code === undefined ? undefined : normalizeCategoryCode(query.code);
+    const result = await this.catalogRepository.listCategories({
+      ...(query.parentId === undefined ? {} : { parentId: query.parentId }),
+      ...(code === undefined ? {} : { code }),
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(search === undefined ? {} : { search }),
+      limit: pageSize,
+      offset,
+    });
+
+    return {
+      items: result.items,
+      total: result.total,
+      page: effectivePage,
+      pageSize,
+    };
+  }
 
   async listItems(query: ListItemsQueryDto = {}): Promise<ListItemsResult> {
     const pageSize = query.limit ?? query.pageSize ?? DEFAULT_PAGE_SIZE;
@@ -145,23 +214,120 @@ export class CatalogService {
 
   async createCategory(dto: CreateCategoryDto): Promise<CategoryRecord> {
     return this.transactionRunner.run(async (tx: TransactionContext): Promise<CategoryRecord> => {
-      if (dto.parentId !== undefined) {
-        const parent = await this.catalogRepository.findCategoryById(dto.parentId, tx.client);
+      const input = {
+        parentId: dto.parentId ?? null,
+        code: normalizeCategoryCode(dto.code),
+        nameAr: normalizeCategoryName(dto.nameAr, 'nameAr'),
+        nameEn: normalizeOptionalText(dto.nameEn),
+      };
+
+      if (input.parentId !== null) {
+        const parent = await this.catalogRepository.findCategoryById(input.parentId, tx.client);
         if (parent === null) {
-          throw new EntityNotFoundException('Category', dto.parentId);
+          throw new EntityNotFoundException('Category', input.parentId);
         }
       }
 
-      return this.catalogRepository.insertCategory(
+      await this.assertCategoryUnique(
         {
-          parentId: dto.parentId ?? null,
-          code: normalizeCode(dto.code),
-          nameAr: dto.nameAr.trim(),
-          nameEn: normalizeOptionalText(dto.nameEn),
+          code: input.code,
+          nameAr: input.nameAr,
+          nameEn: input.nameEn,
         },
         tx.client,
       );
+
+      return this.catalogRepository.insertCategory(input, tx.client);
     });
+  }
+
+  async getCategory(id: string, client?: PoolClient): Promise<CategoryRecord> {
+    const category = await this.catalogRepository.findCategoryById(id, client);
+    if (category === null) {
+      throw new EntityNotFoundException('Category', id);
+    }
+    return category;
+  }
+
+  async updateCategory(id: string, dto: UpdateCategoryDto): Promise<CategoryRecord> {
+    return this.transactionRunner.run(async (tx: TransactionContext): Promise<CategoryRecord> => {
+      const existing = await this.catalogRepository.lockCategoryForUpdate(id, tx.client);
+      if (existing === null) {
+        throw new EntityNotFoundException('Category', id);
+      }
+
+      const changes: CategoryChanges = {};
+
+      if (dto.parentId !== undefined && dto.parentId !== existing.parentId) {
+        if (dto.parentId !== null) {
+          if (dto.parentId === id) {
+            throw new DomainValidationException('Category cannot be its own parent', {
+              categoryId: id,
+            });
+          }
+          const parent = await this.catalogRepository.findCategoryById(dto.parentId, tx.client);
+          if (parent === null) {
+            throw new EntityNotFoundException('Category', dto.parentId);
+          }
+          const createsCycle = await this.catalogRepository.wouldCreateCategoryCycle(
+            id,
+            dto.parentId,
+            tx.client,
+          );
+          if (createsCycle) {
+            throw new DomainValidationException('Category hierarchy must not contain a cycle', {
+              categoryId: id,
+              parentId: dto.parentId,
+            });
+          }
+        }
+        changes.parentId = dto.parentId;
+      }
+
+      if (dto.code !== undefined) {
+        changes.code = normalizeCategoryCode(dto.code);
+      }
+      if (dto.nameAr !== undefined) {
+        changes.nameAr = normalizeCategoryName(dto.nameAr, 'nameAr');
+      }
+      if (dto.nameEn !== undefined) {
+        changes.nameEn = normalizeOptionalText(dto.nameEn);
+      }
+      if (dto.isActive !== undefined) {
+        changes.isActive = dto.isActive;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        throw new DomainValidationException('At least one field must be provided for update');
+      }
+
+      await this.assertCategoryUnique(
+        {
+          ...(changes.code === undefined ? {} : { code: changes.code }),
+          ...(changes.nameAr === undefined ? {} : { nameAr: changes.nameAr }),
+          ...(changes.nameEn === undefined ? {} : { nameEn: changes.nameEn }),
+          excludeId: id,
+        },
+        tx.client,
+      );
+
+      return this.catalogRepository.updateCategory(id, changes, tx.client);
+    });
+  }
+
+  private async assertCategoryUnique(
+    filter: {
+      code?: string;
+      nameAr?: string;
+      nameEn?: string | null;
+      excludeId?: string;
+    },
+    client: PoolClient,
+  ): Promise<void> {
+    const conflict = await this.catalogRepository.findCategoryConflict(filter, client);
+    if (conflict !== null && conflict !== undefined) {
+      throw new DuplicateResourceException('Category', conflict.field, conflict.value);
+    }
   }
 
   async createUom(dto: CreateUomDto): Promise<UomRecord> {
