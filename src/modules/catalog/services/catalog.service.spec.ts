@@ -98,6 +98,11 @@ const itemUom: ItemUomRecord = {
 function createRepositoryMock(): Mocked<CatalogRepository> {
   return {
     findCategoryById: jest.fn(),
+    lockCategoryForUpdate: jest.fn(),
+    listCategories: jest.fn(),
+    findCategoryConflict: jest.fn(),
+    wouldCreateCategoryCycle: jest.fn(),
+    updateCategory: jest.fn(),
     findUomById: jest.fn(),
     findItemById: jest.fn(),
     listItems: jest.fn(),
@@ -407,6 +412,43 @@ describe('CatalogService', () => {
   });
 
   describe('createCategory', () => {
+    const dto = { code: ' cat-2 ', nameAr: '  فئة 2  ', nameEn: ' Category Two ' };
+
+    beforeEach(() => {
+      repository.findCategoryConflict.mockResolvedValue(null);
+      repository.insertCategory.mockResolvedValue(category);
+    });
+
+    it('normalizes input and inserts a root category', async () => {
+      const result = await service.createCategory(dto);
+
+      expect(repository.findCategoryById).not.toHaveBeenCalled();
+      expect(repository.findCategoryConflict).toHaveBeenCalledWith(
+        { code: 'CAT-2', nameAr: 'فئة 2', nameEn: 'Category Two' },
+        transactionRunner.client,
+      );
+      expect(repository.insertCategory).toHaveBeenCalledWith(
+        { parentId: null, code: 'CAT-2', nameAr: 'فئة 2', nameEn: 'Category Two' },
+        transactionRunner.client,
+      );
+      expect(result).toBe(category);
+    });
+
+    it('validates the parent before inserting', async () => {
+      repository.findCategoryById.mockResolvedValue(category);
+
+      await service.createCategory({ ...dto, parentId: category.id });
+
+      expect(repository.findCategoryById).toHaveBeenCalledWith(
+        category.id,
+        transactionRunner.client,
+      );
+      expect(repository.insertCategory).toHaveBeenCalledWith(
+        expect.objectContaining({ parentId: category.id }),
+        transactionRunner.client,
+      );
+    });
+
     it('rejects an unknown parent category', async () => {
       repository.findCategoryById.mockResolvedValue(null);
 
@@ -414,6 +456,126 @@ describe('CatalogService', () => {
         service.createCategory({ parentId: category.id, code: 'cat-2', nameAr: 'فئة 2' }),
       ).rejects.toBeInstanceOf(EntityNotFoundException);
       expect(repository.insertCategory).not.toHaveBeenCalled();
+    });
+
+    it('rejects blank names and duplicate code or name conflicts', async () => {
+      await expect(service.createCategory({ ...dto, nameAr: '   ' })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.insertCategory).not.toHaveBeenCalled();
+
+      repository.findCategoryConflict.mockResolvedValue({ field: 'nameAr', value: 'فئة 2' });
+      await expect(service.createCategory(dto)).rejects.toBeInstanceOf(DuplicateResourceException);
+      expect(repository.insertCategory).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listCategories', () => {
+    it('applies filters, normalizes query values, and returns pagination details', async () => {
+      repository.listCategories.mockResolvedValue({ items: [category], total: 1 });
+
+      const result = await service.listCategories({
+        parentId: category.id,
+        code: ' cat-1 ',
+        isActive: true,
+        search: '  category ',
+      });
+
+      expect(repository.listCategories).toHaveBeenCalledWith({
+        parentId: category.id,
+        code: 'CAT-1',
+        isActive: true,
+        search: 'category',
+        limit: 20,
+        offset: 0,
+      });
+      expect(result).toEqual({ items: [category], total: 1, page: 1, pageSize: 20 });
+    });
+
+    it('normalizes explicit offset and rejects invalid pagination', async () => {
+      repository.listCategories.mockResolvedValue({ items: [], total: 0 });
+
+      await expect(service.listCategories({ limit: 10, offset: 20 })).resolves.toMatchObject({
+        page: 3,
+        pageSize: 10,
+      });
+      await expect(service.listCategories({ limit: 101 })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+    });
+  });
+
+  describe('getCategory', () => {
+    it('returns a category or throws when missing', async () => {
+      repository.findCategoryById.mockResolvedValueOnce(category);
+      await expect(service.getCategory(category.id)).resolves.toBe(category);
+
+      repository.findCategoryById.mockResolvedValueOnce(null);
+      await expect(service.getCategory(category.id)).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
+    });
+  });
+
+  describe('updateCategory', () => {
+    beforeEach(() => {
+      repository.lockCategoryForUpdate.mockResolvedValue(category);
+      repository.findCategoryConflict.mockResolvedValue(null);
+      repository.updateCategory.mockResolvedValue(category);
+      repository.wouldCreateCategoryCycle.mockResolvedValue(false);
+    });
+
+    it('normalizes metadata and soft active updates', async () => {
+      await service.updateCategory(category.id, {
+        code: ' cat-9 ',
+        nameAr: '  فئة جديدة  ',
+        nameEn: null,
+        isActive: false,
+      });
+
+      expect(repository.updateCategory).toHaveBeenCalledWith(
+        category.id,
+        { code: 'CAT-9', nameAr: 'فئة جديدة', nameEn: null, isActive: false },
+        transactionRunner.client,
+      );
+      expect(repository.findCategoryConflict).toHaveBeenCalledWith(
+        { code: 'CAT-9', nameAr: 'فئة جديدة', nameEn: null, excludeId: category.id },
+        transactionRunner.client,
+      );
+    });
+
+    it('validates parent existence, self-parenting, and cycles', async () => {
+      await expect(
+        service.updateCategory(category.id, { parentId: category.id }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+
+      repository.findCategoryById.mockResolvedValueOnce(category);
+      repository.wouldCreateCategoryCycle.mockResolvedValueOnce(true);
+      await expect(
+        service.updateCategory(category.id, { parentId: massUom.id }),
+      ).rejects.toBeInstanceOf(DomainValidationException);
+      expect(repository.updateCategory).not.toHaveBeenCalled();
+
+      repository.findCategoryById.mockResolvedValueOnce(null);
+      await expect(
+        service.updateCategory(category.id, { parentId: massUom.id }),
+      ).rejects.toBeInstanceOf(EntityNotFoundException);
+    });
+
+    it('rejects empty updates, duplicates, and unknown categories', async () => {
+      await expect(service.updateCategory(category.id, {})).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+
+      repository.findCategoryConflict.mockResolvedValue({ field: 'code', value: 'CAT-1' });
+      await expect(service.updateCategory(category.id, { code: 'CAT-1' })).rejects.toBeInstanceOf(
+        DuplicateResourceException,
+      );
+
+      repository.lockCategoryForUpdate.mockResolvedValue(null);
+      await expect(service.updateCategory(category.id, { nameAr: 'فئة' })).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
     });
   });
 });
