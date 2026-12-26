@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -19,9 +20,11 @@ import { Idempotent } from '../../../common/idempotency/idempotent.decorator';
 import { AdjustStockDto } from '../dto/adjust-stock.dto';
 import { CreateWarehouseDto } from '../dto/create-warehouse.dto';
 import { ListBatchesQueryDto } from '../dto/list-batches-query.dto';
+import { ListWarehousesQueryDto } from '../dto/list-warehouses-query.dto';
 import { RecordInboundMovementDto } from '../dto/record-inbound-movement.dto';
 import { RecordOutboundMovementDto } from '../dto/record-outbound-movement.dto';
 import { ReverseMovementDto } from '../dto/reverse-movement.dto';
+import { UpdateWarehouseDto } from '../dto/update-warehouse.dto';
 import type {
   FefoAllocationResult,
   InventoryBatchRecord,
@@ -45,9 +48,19 @@ export class InventoryController {
   }
 
   @Get('warehouses')
-  async listWarehouses(): Promise<ApiResponse<WarehouseRecord[]>> {
-    const warehouses: WarehouseRecord[] = await this.inventoryService.listWarehouses();
-    return ApiResponseFactory.success<WarehouseRecord[]>(warehouses);
+  async listWarehouses(
+    @Query() query: ListWarehousesQueryDto,
+  ): Promise<ApiResponse<WarehouseRecord[]>> {
+    const result = await this.inventoryService.listWarehouses(query);
+    const totalPages = result.total === 0 ? 0 : Math.ceil(result.total / result.pageSize);
+    return ApiResponseFactory.success<WarehouseRecord[]>(result.items, {
+      pagination: {
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+        totalPages,
+      },
+    });
   }
 
   @Get('warehouses/:warehouseId')
@@ -55,6 +68,19 @@ export class InventoryController {
     @Param('warehouseId', new ParseUUIDPipe()) warehouseId: string,
   ): Promise<ApiResponse<WarehouseRecord>> {
     const warehouse: WarehouseRecord = await this.inventoryService.getWarehouse(warehouseId);
+    return ApiResponseFactory.success<WarehouseRecord>(warehouse);
+  }
+
+  @Patch('warehouses/:warehouseId')
+  @RequirePermission(PERMISSIONS.INVENTORY_CONTROL)
+  async updateWarehouse(
+    @Param('warehouseId', new ParseUUIDPipe()) warehouseId: string,
+    @Body() dto: UpdateWarehouseDto,
+  ): Promise<ApiResponse<WarehouseRecord>> {
+    const warehouse: WarehouseRecord = await this.inventoryService.updateWarehouse(
+      warehouseId,
+      dto,
+    );
     return ApiResponseFactory.success<WarehouseRecord>(warehouse);
   }
 

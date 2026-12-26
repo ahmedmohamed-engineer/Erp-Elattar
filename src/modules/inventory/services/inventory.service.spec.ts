@@ -130,7 +130,9 @@ function createRepositoryMock(): Mocked<InventoryRepository> {
     findWarehouseById: jest.fn(),
     lockWarehouseForUpdate: jest.fn(),
     listWarehouses: jest.fn(),
+    findWarehouseConflict: jest.fn(),
     insertWarehouse: jest.fn(),
+    updateWarehouse: jest.fn(),
     findBatchById: jest.fn(),
     listBatches: jest.fn(),
     lockEligibleBatchesForUpdate: jest.fn(),
@@ -190,10 +192,15 @@ describe('InventoryService', () => {
 
   describe('warehouses', () => {
     it('normalizes the code and inserts inside a transaction', async () => {
+      repository.findWarehouseConflict.mockResolvedValue(null);
       repository.insertWarehouse.mockResolvedValue(warehouse);
 
-      const result = await service.createWarehouse({ code: ' wh-1 ', nameAr: 'Main' });
+      const result = await service.createWarehouse({ code: ' wh-1 ', nameAr: ' Main ' });
 
+      expect(repository.findWarehouseConflict).toHaveBeenCalledWith(
+        { code: 'WH-1', nameAr: 'Main', nameEn: null },
+        transactionRunner.client,
+      );
       expect(repository.insertWarehouse).toHaveBeenCalledWith(
         { code: 'WH-1', nameAr: 'Main', nameEn: null },
         transactionRunner.client,
@@ -201,10 +208,97 @@ describe('InventoryService', () => {
       expect(result).toBe(warehouse);
     });
 
+    it('rejects duplicate code or name before inserting', async () => {
+      repository.findWarehouseConflict.mockResolvedValue({ field: 'nameAr', value: 'Main' });
+
+      await expect(
+        service.createWarehouse({ code: 'WH-2', nameAr: 'Main' }),
+      ).rejects.toBeInstanceOf(DuplicateResourceException);
+      expect(repository.insertWarehouse).not.toHaveBeenCalled();
+    });
+
+    it('lists with filters and pagination', async () => {
+      repository.listWarehouses.mockResolvedValue({ items: [warehouse], total: 1 });
+
+      const result = await service.listWarehouses({
+        code: ' wh-1 ',
+        isActive: true,
+        search: ' main ',
+        limit: 10,
+        offset: 20,
+      });
+
+      expect(repository.listWarehouses).toHaveBeenCalledWith({
+        code: 'WH-1',
+        isActive: true,
+        search: 'main',
+        limit: 10,
+        offset: 20,
+      });
+      expect(result).toEqual({ items: [warehouse], total: 1, page: 3, pageSize: 10 });
+    });
+
+    it('rejects an out-of-range page size', async () => {
+      await expect(service.listWarehouses({ limit: 101 })).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+      expect(repository.listWarehouses).not.toHaveBeenCalled();
+    });
+
     it('throws EntityNotFoundException for an unknown warehouse', async () => {
       repository.findWarehouseById.mockResolvedValue(null);
 
       await expect(service.getWarehouse(warehouseId)).rejects.toBeInstanceOf(
+        EntityNotFoundException,
+      );
+    });
+
+    it('updates metadata and soft-deactivates without touching stock or ledger fields', async () => {
+      repository.lockWarehouseForUpdate.mockResolvedValue(warehouse);
+      repository.findWarehouseConflict.mockResolvedValue(null);
+      repository.updateWarehouse.mockResolvedValue({
+        ...warehouse,
+        code: 'WH-2',
+        nameAr: 'Updated',
+        nameEn: null,
+        isActive: false,
+      });
+
+      const result = await service.updateWarehouse(warehouseId, {
+        code: ' wh-2 ',
+        nameAr: ' Updated ',
+        nameEn: null,
+        isActive: false,
+      });
+
+      expect(repository.findWarehouseConflict).toHaveBeenCalledWith(
+        { code: 'WH-2', nameAr: 'Updated', nameEn: null, excludeId: warehouseId },
+        transactionRunner.client,
+      );
+      expect(repository.updateWarehouse).toHaveBeenCalledWith(
+        warehouseId,
+        { code: 'WH-2', nameAr: 'Updated', nameEn: null, isActive: false },
+        transactionRunner.client,
+      );
+      expect(result.isActive).toBe(false);
+      expect(result).not.toHaveProperty('remainingQty');
+    });
+
+    it('rejects an empty update, duplicate update, and unknown warehouse', async () => {
+      repository.lockWarehouseForUpdate.mockResolvedValue(warehouse);
+
+      await expect(service.updateWarehouse(warehouseId, {})).rejects.toBeInstanceOf(
+        DomainValidationException,
+      );
+
+      repository.findWarehouseConflict.mockResolvedValue({ field: 'code', value: 'WH-2' });
+      await expect(service.updateWarehouse(warehouseId, { code: 'wh-2' })).rejects.toBeInstanceOf(
+        DuplicateResourceException,
+      );
+      expect(repository.updateWarehouse).not.toHaveBeenCalled();
+
+      repository.lockWarehouseForUpdate.mockResolvedValue(null);
+      await expect(service.updateWarehouse(warehouseId, { isActive: true })).rejects.toBeInstanceOf(
         EntityNotFoundException,
       );
     });
